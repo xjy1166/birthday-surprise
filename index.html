@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Happy Birthday ✨</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ctext y='50' font-size='48'%3E🎂%3C/text%3E%3C/svg%3E" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@700&family=Noto+Serif+SC:wght@500;700&display=swap" rel="stylesheet" />
+
+  <!-- MediaPipe Hands -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3.1620248257/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="protocol-warning">
+    ⚠️ 当前通过本地文件 (file://) 直接打开，手机/浏览器安全策略会禁用摄像头与麦克风。<br />
+    请部署到 HTTPS 链接（如 GitHub Pages / Netlify / Vercel）或使用本地 HTTP 服务器预览。
+  </div>
+
+  <audio id="bgm" loop playsinline></audio>
+  <video class="input_video" playsinline muted autoplay></video>
+
+  <!-- 3D 粒子主舞台 & 2D 魔法光轨烟花层 -->
+  <div id="canvas-container"></div>
+  <canvas id="fx-canvas"></canvas>
+
+  <!-- 沙盒模式漂浮祝福胶囊 -->
+  <div id="wish-capsules-layer" aria-live="polite"></div>
+
+  <!-- 启动页 -->
+  <div id="start-overlay">
+    <div class="glass-panel start-card text-center animate-float-gentle">
+      <div class="text-xs tracking-[0.25em] uppercase text-pink-300/80 mb-1">A Special Moment</div>
+      <h1 id="start-title" class="text-5xl font-handwriting text-transparent bg-clip-text bg-gradient-to-r from-pink-300 via-rose-200 to-purple-300 mb-1">
+        Happy Birthday
+      </h1>
+      <p id="start-subtitle" class="text-sm text-pink-100/85 mb-5">送给最闪亮的你 ✨</p>
+
+      <div class="space-y-2.5 mb-6">
+        <div class="feature-pill">
+          <span>☝️</span>
+          <span><b>指尖点火</b>：食指划过或触屏，点亮 3 支许愿蜡烛</span>
+        </div>
+        <div class="feature-pill">
+          <span>✊</span>
+          <span><b>握拳聚星 → 张手绽放</b>：触发粒子文字与烟花</span>
+        </div>
+        <div class="feature-pill">
+          <span>🌬️</span>
+          <span><b>吹灭蜡烛 &amp; 拆信</b>：每一步都会解锁我对你说的话</span>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2.5">
+        <button
+          id="start-camera-btn"
+          type="button"
+          class="w-full py-3.5 px-5 rounded-full font-bold text-base bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 text-white shadow-[0_0_24px_rgba(255,105,180,0.5)] active:scale-95 transition"
+        >
+          ✨ 开启魔法（手势 + 吹气）
+        </button>
+        <button
+          id="start-touch-btn"
+          type="button"
+          class="w-full py-3 px-5 rounded-full text-sm font-medium bg-white/10 hover:bg-white/15 border border-white/15 text-pink-100 active:scale-95 transition"
+        >
+          📱 仅用触屏体验（不开启摄像头）
+        </button>
+      </div>
+      <div id="loading-text" class="mt-3 text-xs text-pink-300/80">正在编织星光粒子...</div>
+    </div>
+  </div>
+
+  <!-- 顶部横幅 -->
+  <div id="top-banner" class="hidden">
+    <h1 id="banner-title" class="font-handwriting banner-text">Happy Birthday</h1>
+    <p id="banner-subtitle" class="text-xs md:text-sm text-pink-200/75 tracking-[0.2em] mt-1"></p>
+  </div>
+
+  <!-- 中央交互提示 -->
+  <div id="center-instruction" class="hidden">
+    <div id="hand-icon" class="text-5xl mb-2 animate-float-gentle">✋</div>
+    <h2 id="instruction-text" class="text-white mb-2">张开手掌唤醒星海</h2>
+    <p id="sub-instruction" class="text-sm md:text-base text-pink-200/85 max-w-xs leading-relaxed">
+      把手机立在桌前，或长按屏幕 1 秒聚能后松开
+    </p>
+    <p id="auto-countdown-text" class="mt-3 text-xs text-pink-200/60 hidden"></p>
+  </div>
+
+  <!-- 主 UI 层 -->
+  <div id="ui-layer">
+    <!-- 顶部 HUD -->
+    <div class="flex items-start justify-between gap-2 w-full">
+      <div class="flex flex-col gap-2 items-start">
+        <div class="glass-panel px-3.5 py-2 rounded-full flex items-center gap-2">
+          <span id="status-dot" class="w-2 h-2 rounded-full bg-pink-400 shadow-[0_0_8px_#ff69b4]"></span>
+          <span id="status-text" class="text-xs font-medium tracking-wide text-pink-100">准备就绪</span>
+        </div>
+
+        <!-- 蜡烛进度胶囊 -->
+        <div id="candle-progress" class="glass-panel hidden">
+          <span class="text-xs text-pink-200/80">点亮蜡烛</span>
+          <span class="candle-dot" data-candle="0">🕯️</span>
+          <span class="candle-dot" data-candle="1">🕯️</span>
+          <span class="candle-dot" data-candle="2">🕯️</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="settings-toggle" type="button" class="interactive-element glass-panel hud-btn" aria-label="蛋糕配色">🎨</button>
+        <button id="music-btn" type="button" class="interactive-element glass-panel hud-btn" aria-label="播放或暂停音乐">🎵</button>
+      </div>
+    </div>
+
+    <!-- 中间悄悄话浮层 -->
+    <div id="whisper-toast" role="status" aria-live="polite"></div>
+
+    <!-- 底部控制坞 -->
+    <div id="bottom-dock">
+      <!-- 摄像头预览（可点击折叠） -->
+      <div id="cam-preview-container" class="glass-panel hidden">
+        <div id="cam-video-box">
+          <canvas id="output_canvas" width="160" height="120" class="w-full h-full object-cover transform scale-x-[-1]"></canvas>
+          <div class="absolute top-1.5 right-1.5 flex items-center gap-1 bg-black/65 px-1.5 py-0.5 rounded-full">
+            <span id="cam-status-dot" class="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+            <span id="cam-status-text" class="text-[9px] text-red-300 font-mono">WAIT</span>
+          </div>
+        </div>
+        <button
+          id="cam-toggle-btn"
+          type="button"
+          class="w-full text-[11px] text-pink-200/80 py-1 px-2 flex items-center justify-center gap-1"
+          aria-label="展开或收起摄像头预览"
+        >
+          <span id="gesture-badge">👋 手势识别</span>
+        </button>
+      </div>
+
+      <!-- 底部主操作区 -->
+      <div id="action-zone">
+        <!-- 阶段辅助提示按钮 -->
+        <div id="stage-cta-wrap" class="hidden">
+          <button id="stage-cta-btn" type="button" class="chip-btn">✨ 触屏跳过 / 直接继续</button>
+        </div>
+
+        <!-- 吹蜡烛仪表盘 -->
+        <div id="blow-panel" class="glass-panel">
+          <div class="text-xs text-pink-100 font-medium text-center" id="blow-hint-text">
+            🎤 对着手机麦克风吹气，或长按下方按钮
+          </div>
+          <div id="blow-meter-container">
+            <div id="blow-meter-bar"></div>
+          </div>
+          <button
+            id="touch-blow-btn"
+            type="button"
+            class="w-full py-2.5 px-4 rounded-full text-sm font-bold bg-gradient-to-r from-pink-500 to-amber-400 text-slate-950 shadow-lg active:scale-95 transition"
+          >
+            🌬️ 长按这里吹灭蜡烛
+          </button>
+        </div>
+
+        <!-- 沙盒模式快捷玩法栏 -->
+        <div id="sandbox-actions">
+          <button id="fx-firework-btn" type="button" class="chip-btn">🎆 放烟花</button>
+          <button id="fx-morph-btn" type="button" class="chip-btn">✨ 粒子文字</button>
+          <button id="fx-cake-btn" type="button" class="chip-btn">🎂 看蛋糕</button>
+        </div>
+      </div>
+
+      <!-- 右下角漂浮礼物按钮 -->
+      <button id="floating-gift-btn" type="button" class="interactive-element hidden animate-float-gentle" aria-label="打开生日贺卡">
+        🎁
+      </button>
+    </div>
+  </div>
+
+  <!-- 蛋糕配色面板 -->
+  <div id="settings-panel" class="glass-panel">
+    <div class="text-xs font-bold text-pink-200">🎨 定制蛋糕配色</div>
+    <div class="flex items-center justify-between gap-2 py-1">
+      <button type="button" class="preset-dot" data-preset="berry" style="background: linear-gradient(135deg, #ff69b4, #ffb6c1)" aria-label="草莓粉配色"></button>
+      <button type="button" class="preset-dot" data-preset="taro" style="background: linear-gradient(135deg, #9d4edd, #e0aaff)" aria-label="香芋紫配色"></button>
+      <button type="button" class="preset-dot" data-preset="starry" style="background: linear-gradient(135deg, #3b82f6, #93c5fd)" aria-label="星空蓝配色"></button>
+      <button type="button" class="preset-dot" data-preset="caramel" style="background: linear-gradient(135deg, #f59e0b, #fde68a)" aria-label="焦糖金配色"></button>
+    </div>
+    <div class="color-control"><span>底层颜色</span><input type="color" id="picker-bottom" value="#FF69B4" /></div>
+    <div class="color-control"><span>顶层颜色</span><input type="color" id="picker-top" value="#FFB6C1" /></div>
+    <div class="color-control"><span>奶油颜色</span><input type="color" id="picker-cream" value="#FFFFFF" /></div>
+  </div>
+
+  <!-- 3D 翻页贺卡惊喜层 -->
+  <div id="surprise-layer">
+    <div id="reveal-wrap" class="hidden text-center">
+      <button
+        id="reveal-btn"
+        type="button"
+        class="px-8 py-4 rounded-full font-bold text-lg bg-gradient-to-r from-pink-500 to-purple-600 text-white shadow-[0_0_40px_rgba(255,105,180,0.75)] active:scale-95 transition animate-float-gentle"
+      >
+        🎁 拆开你的生日信封
+      </button>
+      <p id="reveal-gesture-hint" class="mt-3 text-xs text-pink-200/80">也可以对着镜头捏合手指 👌 或比耶 ✌ 隔空拆开</p>
+    </div>
+
+    <div id="flip-card-container" class="hidden flip-card pop-in">
+      <div class="flip-card-inner">
+        <!-- 正面 -->
+        <div class="flip-card-front glass-panel bg-gradient-to-br from-pink-500/35 to-purple-600/35 border border-white/25 p-1">
+          <div class="bg-black/85 rounded-[1.2rem] p-5 h-full flex flex-col justify-between backdrop-blur-md">
+            <div id="card-cover-box" class="w-full aspect-[4/3] rounded-xl overflow-hidden relative border border-white/15 bg-gradient-to-br from-purple-950 via-pink-950/60 to-slate-950 flex items-center justify-center">
+              <img id="card-cover-img" class="hidden w-full h-full object-cover" alt="生日纪念封面" />
+              <div id="card-cover-art" class="text-center p-4">
+                <div class="text-5xl mb-2">🎂✨</div>
+                <div id="card-cover-name" class="text-xl font-bold text-pink-200 tracking-wider"></div>
+              </div>
+              <div id="card-cover-caption" class="absolute bottom-2.5 left-3.5 text-white/95 font-handwriting text-2xl drop-shadow">
+                Happy Birthday!
+              </div>
+            </div>
+
+            <div class="text-center my-auto px-1">
+              <p id="card-front-subtitle" class="text-sm text-gray-200/90 leading-relaxed whitespace-pre-line mb-5"></p>
+              <button
+                id="next-surprise-btn"
+                type="button"
+                class="w-full py-3.5 rounded-xl font-bold text-white bg-gradient-to-r from-pink-600 to-purple-600 shadow-lg active:scale-95 transition"
+              >
+                打开看看我想说的话 ✨
+              </button>
+              <p class="mt-2.5 text-[11px] text-pink-200/60">提示：卡片背面支持左右滑动翻页</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 背面 -->
+        <div class="flip-card-back glass-panel bg-gradient-to-br from-purple-500/35 to-blue-600/35 border border-white/25 p-1">
+          <div id="card-back-swipe-area" class="bg-black/90 rounded-[1.2rem] p-6 h-full flex flex-col backdrop-blur-md">
+            <div class="flex items-center justify-between text-xs text-pink-200/70 mb-2">
+              <span id="card-page-indicator">1 / 2</span>
+              <span id="card-sender-tag"></span>
+            </div>
+            <div id="card-page-badge" class="text-4xl text-center mb-1">💌</div>
+            <h3 id="card-page-title" class="text-xl font-bold text-pink-300 text-center mb-4">致亲爱的你</h3>
+
+            <div id="typewriter-container" class="flex-1 text-left text-gray-100 space-y-2.5 text-sm leading-7 border-l-2 border-pink-400/50 pl-3.5 mb-4 scrollable-text"></div>
+
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <button id="prev-page-btn" type="button" class="px-4 py-2 rounded-full bg-white/10 text-pink-200 text-xs active:scale-95 transition">
+                ← 上一页
+              </button>
+              <button id="next-page-btn" type="button" class="px-4 py-2 rounded-full bg-pink-500/30 border border-pink-400/40 text-pink-100 text-xs active:scale-95 transition">
+                下一页 →
+              </button>
+              <button id="close-card-btn" type="button" class="hidden px-5 py-2 rounded-full border border-white/30 text-gray-200 text-xs active:scale-95 transition">
+                收起卡片，继续玩烟花 🎆
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

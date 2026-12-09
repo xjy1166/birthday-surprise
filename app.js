@@ -1,0 +1,1403 @@
+(() => {
+  const CFG = window.BIRTHDAY_CONFIG || {};
+  const IS_MOBILE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth < 768;
+  const REDUCED_MOTION = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  if (window.location.protocol === "file:") {
+    document.getElementById("protocol-warning").style.display = "block";
+  }
+
+  // --- 状态定义 ---
+  const STATE = {
+    INTRO: "INTRO",
+    AWAKEN: "AWAKEN",
+    COUNTDOWN: "COUNTDOWN",
+    LIGHTING: "LIGHTING",
+    BLOWING: "BLOWING",
+    SURPRISE: "SURPRISE",
+    CELEBRATION: "CELEBRATION",
+  };
+
+  let currentState = STATE.INTRO;
+  let cameraModeEnabled = false;
+  let particlesData = [];
+  let shapeCache = {};
+  let scene, camera, renderer, particleSystem;
+  let simTime = 0;
+
+  // 蛋糕与蜡烛状态
+  const CAKE_THEME = {
+    bottom: CFG.cakeTheme?.bottom || "#FF69B4",
+    top: CFG.cakeTheme?.top || "#FFB6C1",
+    cream: CFG.cakeTheme?.cream || "#FFFFFF",
+  };
+  const CANDLE_DEFS = [
+    { x: -5.8, z: 2.8, h: 9.5, tipY: 2 + 9.5 + 1.5 },
+    { x: 0.0, z: -3.2, h: 11.5, tipY: 2 + 11.5 + 1.5 },
+    { x: 5.8, z: 2.8, h: 9.5, tipY: 2 + 9.5 + 1.5 },
+  ];
+  let litCandles = [false, false, false];
+  let candleLitOrder = 0;
+
+  // 吹蜡烛 & 交互变量
+  let blowProgress = 0;
+  let isSpacePressed = false;
+  let isTouchBlowing = false;
+  let isFistCharging = false;
+  let fistChargePower = 0;
+
+  // 旋转与拖拽
+  let rotationVelocity = 0;
+  let autoRotateSpeed = 0.004;
+  let isDraggingCake = false;
+  let dragMoved = false;
+  let prevPointerX = 0;
+
+  // 手势状态
+  let lastHandX = 0.5;
+  let currentGesture = "NONE";
+  let prevGesture = "NONE";
+  let lastGestureTriggerTime = 0;
+  let handPointer = { active: false, x: 0, y: 0 };
+  let autoAwakenTimer = null;
+
+  // 音频
+  let audioCtx = null;
+  let analyser = null;
+  let freqData = null;
+  const bgm = document.getElementById("bgm");
+
+  // 2D 特效画布
+  const fxCanvas = document.getElementById("fx-canvas");
+  const fxCtx = fxCanvas.getContext("2d");
+  const fxParticles = [];
+  let wandTrail = [];
+
+  // 卡片与打字机状态
+  let currentCardPage = 0;
+  let typewriterTimeout = null;
+  let whisperTimer = null;
+
+  // UI 缓存
+  const ui = {
+    startOverlay: document.getElementById("start-overlay"),
+    startCameraBtn: document.getElementById("start-camera-btn"),
+    startTouchBtn: document.getElementById("start-touch-btn"),
+    loadingText: document.getElementById("loading-text"),
+    uiLayer: document.getElementById("ui-layer"),
+    statusDot: document.getElementById("status-dot"),
+    statusText: document.getElementById("status-text"),
+    candleProgress: document.getElementById("candle-progress"),
+    candleDots: Array.from(document.querySelectorAll(".candle-dot")),
+    topBanner: document.getElementById("top-banner"),
+    centerInstruction: document.getElementById("center-instruction"),
+    handIcon: document.getElementById("hand-icon"),
+    instructionText: document.getElementById("instruction-text"),
+    subInstruction: document.getElementById("sub-instruction"),
+    autoCountdownText: document.getElementById("auto-countdown-text"),
+    whisperToast: document.getElementById("whisper-toast"),
+    camPreviewContainer: document.getElementById("cam-preview-container"),
+    camToggleBtn: document.getElementById("cam-toggle-btn"),
+    camStatusDot: document.getElementById("cam-status-dot"),
+    camStatusText: document.getElementById("cam-status-text"),
+    gestureBadge: document.getElementById("gesture-badge"),
+    stageCtaWrap: document.getElementById("stage-cta-wrap"),
+    stageCtaBtn: document.getElementById("stage-cta-btn"),
+    blowPanel: document.getElementById("blow-panel"),
+    blowHintText: document.getElementById("blow-hint-text"),
+    blowBar: document.getElementById("blow-meter-bar"),
+    touchBlowBtn: document.getElementById("touch-blow-btn"),
+    sandboxActions: document.getElementById("sandbox-actions"),
+    fxFireworkBtn: document.getElementById("fx-firework-btn"),
+    fxMorphBtn: document.getElementById("fx-morph-btn"),
+    fxCakeBtn: document.getElementById("fx-cake-btn"),
+    floatingGiftBtn: document.getElementById("floating-gift-btn"),
+    settingsToggle: document.getElementById("settings-toggle"),
+    settingsPanel: document.getElementById("settings-panel"),
+    musicBtn: document.getElementById("music-btn"),
+    surpriseLayer: document.getElementById("surprise-layer"),
+    revealWrap: document.getElementById("reveal-wrap"),
+    revealBtn: document.getElementById("reveal-btn"),
+    revealGestureHint: document.getElementById("reveal-gesture-hint"),
+    flipCardContainer: document.getElementById("flip-card-container"),
+    nextSurpriseBtn: document.getElementById("next-surprise-btn"),
+    prevPageBtn: document.getElementById("prev-page-btn"),
+    nextPageBtn: document.getElementById("next-page-btn"),
+    closeCardBtn: document.getElementById("close-card-btn"),
+    cardPageIndicator: document.getElementById("card-page-indicator"),
+    cardSenderTag: document.getElementById("card-sender-tag"),
+    cardPageBadge: document.getElementById("card-page-badge"),
+    cardPageTitle: document.getElementById("card-page-title"),
+    typewriterContainer: document.getElementById("typewriter-container"),
+    cardBackSwipeArea: document.getElementById("card-back-swipe-area"),
+    wishCapsulesLayer: document.getElementById("wish-capsules-layer"),
+  };
+
+  // --- 初始化配置文案 ---
+  function applyConfigToDOM() {
+    const friendName = CFG.friendName || "朋友";
+    document.title = `Happy Birthday, ${friendName} ✨`;
+    document.getElementById("start-title").textContent = CFG.heroTitle || "Happy Birthday";
+    document.getElementById("start-subtitle").textContent = `${CFG.heroSubtitle || "送给最闪亮的你"} · To ${friendName}`;
+    document.getElementById("banner-title").textContent = CFG.heroTitle || "Happy Birthday";
+    document.getElementById("banner-subtitle").textContent = `HAPPY BIRTHDAY TO ${friendName.toUpperCase()}`;
+
+    if (CFG.bgmUrl) {
+      const source = document.createElement("source");
+      source.src = CFG.bgmUrl;
+      source.type = "audio/mpeg";
+      bgm.appendChild(source);
+    }
+
+    document.getElementById("picker-bottom").value = CAKE_THEME.bottom;
+    document.getElementById("picker-top").value = CAKE_THEME.top;
+    document.getElementById("picker-cream").value = CAKE_THEME.cream;
+
+    // 卡片封面
+    const cardCfg = CFG.card || {};
+    document.getElementById("card-cover-caption").textContent = cardCfg.frontPhotoCaption || "Happy Birthday!";
+    document.getElementById("card-front-subtitle").textContent = cardCfg.frontSubtitle || "送给你一份专属电子惊喜。";
+    document.getElementById("card-cover-name").textContent = `To ${friendName}`;
+    ui.cardSenderTag.textContent = `From ${CFG.senderName || "你的朋友"}`;
+
+    if (cardCfg.coverImage) {
+      const img = document.getElementById("card-cover-img");
+      img.src = cardCfg.coverImage;
+      img.classList.remove("hidden");
+      document.getElementById("card-cover-art").classList.add("hidden");
+    }
+  }
+
+  // --- 3D Three.js 场景 ---
+  const PARTICLE_COUNT = IS_MOBILE ? 3400 : 6200;
+
+  function initThree() {
+    const container = document.getElementById("canvas-container");
+    scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x05020a, 0.0022);
+
+    camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+    updateCameraDistance();
+
+    renderer = new THREE.WebGLRenderer({
+      antialias: !IS_MOBILE,
+      alpha: true,
+      powerPreference: "high-performance",
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    container.appendChild(renderer.domElement);
+
+    resizeFxCanvas();
+    createParticles();
+    preloadShapes();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      updateCameraDistance();
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      resizeFxCanvas();
+    });
+  }
+
+  function updateCameraDistance() {
+    const aspect = window.innerWidth / window.innerHeight;
+    // 手机竖屏拉远相机，确保完整容纳 3D 蛋糕和文字
+    camera.position.z = aspect < 0.72 ? 68 : aspect < 1.0 ? 58 : 48;
+  }
+
+  function resizeFxCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    fxCanvas.width = Math.floor(window.innerWidth * dpr);
+    fxCanvas.height = Math.floor(window.innerHeight * dpr);
+    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function getCircleTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.45, "rgba(255,230,245,0.75)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }
+
+  function createParticles() {
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    particlesData = [];
+    const baseCol = new THREE.Color(0xff69b4);
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const x = (Math.random() - 0.5) * 260;
+      const y = (Math.random() - 0.5) * 260;
+      const z = (Math.random() - 0.5) * 180;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
+      positions[i * 3 + 2] = z;
+      colors[i * 3] = baseCol.r;
+      colors[i * 3 + 1] = baseCol.g;
+      colors[i * 3 + 2] = baseCol.b;
+      sizes[i] = 1.1;
+
+      particlesData.push({
+        current: new THREE.Vector3(x, y, z),
+        target: new THREE.Vector3(x, y, z),
+        baseTarget: new THREE.Vector3(x, y, z),
+        type: "bg",
+        layer: null,
+        candleIndex: -1,
+        targetColor: baseCol.clone(),
+        noiseOffset: Math.random() * 100,
+        angle: Math.random() * Math.PI * 2,
+        radius: 18 + Math.random() * 38,
+        orbitSpeed: (Math.random() - 0.5) * 0.018,
+      });
+    }
+
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute("size", new THREE.BufferAttribute(sizes, 1));
+
+    const material = new THREE.PointsMaterial({
+      size: IS_MOBILE ? 1.5 : 1.25,
+      vertexColors: true,
+      map: getCircleTexture(),
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    particleSystem = new THREE.Points(geometry, material);
+    scene.add(particleSystem);
+  }
+
+  function getShapePoints(type, text) {
+    const points = [];
+    if (type === "text") {
+      const c = document.createElement("canvas");
+      c.width = 360;
+      c.height = 180;
+      const ctx = c.getContext("2d");
+      const len = (text || "").length;
+      const fontSize = len <= 1 ? 110 : len <= 3 ? 84 : 58;
+      ctx.font = `bold ${fontSize}px "Noto Serif SC", "PingFang SC", sans-serif`;
+      ctx.fillStyle = "white";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, 180, 90);
+
+      const data = ctx.getImageData(0, 0, 360, 180).data;
+      const step = IS_MOBILE ? 3 : 2;
+      const scale = len <= 1 ? 0.34 : 0.23;
+      for (let y = 0; y < 180; y += step) {
+        for (let x = 0; x < 360; x += step) {
+          if (data[(y * 360 + x) * 4 + 3] > 120) {
+            points.push({
+              vec: new THREE.Vector3((x - 180) * scale, -(y - 90) * scale, (Math.random() - 0.5) * 1.6),
+              type: "text",
+              color: new THREE.Color().setHSL(0.88 + Math.random() * 0.1, 0.85, 0.72),
+            });
+          }
+        }
+      }
+    } else if (type === "cake") {
+      const layers = [
+        { y: -15, r: 16, h: 9.5, type: "bottom" },
+        { y: -5.5, r: 11.5, h: 7.5, type: "top" },
+      ];
+      layers.forEach((l) => {
+        const bodyCount = IS_MOBILE ? 620 : 1200;
+        for (let i = 0; i < bodyCount; i++) {
+          const theta = Math.random() * Math.PI * 2;
+          const r = l.r * (0.94 + Math.random() * 0.06);
+          const h = Math.random() * l.h;
+          points.push({
+            vec: new THREE.Vector3(r * Math.cos(theta), l.y + h, r * Math.sin(theta)),
+            type: "cake",
+            layer: l.type,
+          });
+        }
+        const creamCount = IS_MOBILE ? 280 : 480;
+        for (let i = 0; i < creamCount; i++) {
+          const theta = Math.random() * Math.PI * 2;
+          const r = Math.random() * l.r;
+          points.push({
+            vec: new THREE.Vector3(r * Math.cos(theta), l.y + l.h, r * Math.sin(theta)),
+            type: "cake",
+            layer: "cream",
+          });
+        }
+        for (let i = 0; i < 80; i++) {
+          const theta = Math.random() * Math.PI * 2;
+          const r = l.r + 0.25;
+          const h = Math.random() * l.h;
+          points.push({
+            vec: new THREE.Vector3(r * Math.cos(theta), l.y + h, r * Math.sin(theta)),
+            type: "cake",
+            color: new THREE.Color().setHSL(Math.random(), 1, 0.65),
+          });
+        }
+      });
+
+      // 3 支独立位置的蜡烛
+      const candleBaseY = 2.0;
+      CANDLE_DEFS.forEach((cd, idx) => {
+        const stickCount = IS_MOBILE ? 95 : 150;
+        for (let i = 0; i < stickCount; i++) {
+          const h = Math.random() * cd.h;
+          const r = Math.random() * 0.72;
+          const theta = Math.random() * Math.PI * 2;
+          const col = Math.sin(h * 1.8 + theta) > 0 ? new THREE.Color(0xff4d6d) : new THREE.Color(0xffffff);
+          points.push({
+            vec: new THREE.Vector3(cd.x + r * Math.cos(theta), candleBaseY + h, cd.z + r * Math.sin(theta)),
+            type: "candle",
+            candleIndex: idx,
+            color: col,
+          });
+        }
+
+        const flameBaseY = candleBaseY + cd.h;
+        const flameCount = IS_MOBILE ? 120 : 200;
+        for (let i = 0; i < flameCount; i++) {
+          const u = Math.random();
+          const h = u * 5.6;
+          const r = (1 - u) * 1.65 * Math.random();
+          const theta = Math.random() * Math.PI * 2;
+          let col = new THREE.Color(0xffaa00);
+          if (u < 0.22) col.setHex(0x60a5fa);
+          else if (u > 0.7) col.setHex(0xff5500);
+          points.push({
+            vec: new THREE.Vector3(cd.x + r * Math.cos(theta), flameBaseY + h, cd.z + r * Math.sin(theta)),
+            type: "flame",
+            candleIndex: idx,
+            color: col,
+          });
+        }
+      });
+    }
+    return points;
+  }
+
+  function preloadShapes() {
+    setTimeout(() => {
+      shapeCache["3"] = getShapePoints("text", "3");
+      shapeCache["2"] = getShapePoints("text", "2");
+      shapeCache["1"] = getShapePoints("text", "1");
+      shapeCache["greet"] = getShapePoints("text", CFG.particleGreeting || "生日快乐");
+      shapeCache["name"] = getShapePoints("text", CFG.friendName || "Happy");
+      shapeCache["cake"] = getShapePoints("cake");
+      ui.loadingText.classList.add("hidden");
+    }, 60);
+  }
+
+  function transitionTo(key) {
+    const targets = shapeCache[key] || [];
+    particlesData.forEach((p, i) => {
+      if (i < targets.length) {
+        p.baseTarget.copy(targets[i].vec);
+        p.target.copy(targets[i].vec);
+        p.type = targets[i].type;
+        p.layer = targets[i].layer || null;
+        p.candleIndex = typeof targets[i].candleIndex === "number" ? targets[i].candleIndex : -1;
+        p.targetColor = targets[i].color ? targets[i].color.clone() : new THREE.Color(0xffffff);
+        const burst = 2.6;
+        p.current.add(
+          new THREE.Vector3((Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst)
+        );
+      } else {
+        const angle = Math.random() * Math.PI * 2;
+        const r = 34 + Math.random() * 44;
+        p.baseTarget.set(r * Math.cos(angle), (Math.random() - 0.5) * 58, r * Math.sin(angle));
+        p.target.copy(p.baseTarget);
+        p.type = "bg";
+        p.layer = null;
+        p.candleIndex = -1;
+        p.targetColor = new THREE.Color(0x3a1c4a);
+      }
+    });
+  }
+
+  // --- 2D 特效画布（魔法棒光轨 + 烟花彩带）---
+  function spawnBurst(x, y, count = 28, palette = ["#ff69b4", "#ffd166", "#a855f7", "#ffffff", "#60a5fa"]) {
+    const actualCount = REDUCED_MOTION ? Math.min(10, count) : count;
+    for (let i = 0; i < actualCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.6 + Math.random() * 5.2;
+      fxParticles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1.0,
+        size: 2 + Math.random() * 3.5,
+        alpha: 1,
+        decay: 0.015 + Math.random() * 0.018,
+        color: palette[Math.floor(Math.random() * palette.length)],
+      });
+    }
+  }
+
+  function addWandSpark(x, y) {
+    wandTrail.push({ x, y, life: 1 });
+    if (wandTrail.length > 24) wandTrail.shift();
+    if (!REDUCED_MOTION && Math.random() < 0.45) {
+      fxParticles.push({
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.5) * 1.4,
+        vy: -0.6 - Math.random() * 1.4,
+        size: 1.5 + Math.random() * 2.5,
+        alpha: 0.95,
+        decay: 0.035,
+        color: Math.random() > 0.4 ? "#ffd166" : "#ff85c0",
+      });
+    }
+  }
+
+  function renderFxCanvas() {
+    fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+    // 魔法光杖拖尾
+    for (let i = 0; i < wandTrail.length; i++) {
+      const pt = wandTrail[i];
+      pt.life -= 0.045;
+      if (pt.life <= 0) continue;
+      const r = 4 + pt.life * 8;
+      const g = fxCtx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r * 1.8);
+      g.addColorStop(0, `rgba(255, 224, 130, ${pt.life * 0.9})`);
+      g.addColorStop(1, "rgba(255, 105, 180, 0)");
+      fxCtx.fillStyle = g;
+      fxCtx.beginPath();
+      fxCtx.arc(pt.x, pt.y, r * 1.8, 0, Math.PI * 2);
+      fxCtx.fill();
+    }
+    wandTrail = wandTrail.filter((p) => p.life > 0);
+
+    // 食指实时魔法光标环
+    if (handPointer.active) {
+      fxCtx.save();
+      fxCtx.strokeStyle = currentGesture === "PINCH" ? "#ffd166" : "rgba(255, 182, 193, 0.9)";
+      fxCtx.lineWidth = 2.2;
+      fxCtx.beginPath();
+      fxCtx.arc(handPointer.x, handPointer.y, currentGesture === "PINCH" ? 11 : 16, 0, Math.PI * 2);
+      fxCtx.stroke();
+      fxCtx.restore();
+    }
+
+    // 握拳聚能光圈
+    if (isFistCharging && fistChargePower > 0.05) {
+      const cx = window.innerWidth / 2;
+      const cy = window.innerHeight / 2;
+      const radius = 26 + (1 - fistChargePower) * 70;
+      fxCtx.save();
+      fxCtx.strokeStyle = `rgba(255, 209, 102, ${0.35 + fistChargePower * 0.6})`;
+      fxCtx.lineWidth = 3;
+      fxCtx.beginPath();
+      fxCtx.arc(cx, cy, radius, 0, Math.PI * 2 * fistChargePower);
+      fxCtx.stroke();
+      fxCtx.restore();
+    }
+
+    // 烟花火花粒子
+    for (let i = fxParticles.length - 1; i >= 0; i--) {
+      const p = fxParticles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.06;
+      p.alpha -= p.decay;
+      if (p.alpha <= 0) {
+        fxParticles.splice(i, 1);
+        continue;
+      }
+      fxCtx.globalAlpha = p.alpha;
+      fxCtx.fillStyle = p.color;
+      fxCtx.beginPath();
+      fxCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      fxCtx.fill();
+    }
+    fxCtx.globalAlpha = 1;
+  }
+
+  // --- 3D 粒子主更新循环 ---
+  function updateParticles() {
+    const positions = particleSystem.geometry.attributes.position.array;
+    const colors = particleSystem.geometry.attributes.color.array;
+    const sizes = particleSystem.geometry.attributes.size.array;
+    simTime += 0.02;
+
+    const blowInfluence = blowProgress / 100;
+    let musicBeat = 0;
+    if (analyser && freqData) {
+      analyser.getByteFrequencyData(freqData);
+      let bass = 0;
+      for (let i = 0; i < 12; i++) bass += freqData[i];
+      musicBeat = bass / (12 * 255);
+    }
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const p = particlesData[i];
+      const target = p.target.clone();
+
+      if (p.type === "cake") {
+        if (p.layer === "bottom") p.targetColor.set(CAKE_THEME.bottom);
+        else if (p.layer === "top") p.targetColor.set(CAKE_THEME.top);
+        else if (p.layer === "cream") p.targetColor.set(CAKE_THEME.cream);
+      }
+
+      if (currentState === STATE.INTRO || currentState === STATE.AWAKEN) {
+        const angle = p.angle + simTime * 0.14;
+        const r = p.radius + Math.sin(simTime * 0.6 + i * 0.01) * 8;
+        target.x = Math.cos(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
+        target.z = Math.sin(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
+        target.y = p.baseTarget.y * 0.45 + Math.sin(simTime * 0.7 + target.x * 0.06) * 10;
+        const hue = 0.85 + Math.sin(simTime * 0.15 + i * 0.002) * 0.1;
+        p.targetColor.setHSL(hue, 0.75, 0.64);
+      } else if (p.type === "bg") {
+        const angle = p.angle + simTime * 0.08 + p.orbitSpeed;
+        const r = p.radius + Math.sin(simTime + i * 0.02) * 4 + musicBeat * 6;
+        target.x = Math.cos(angle) * r;
+        target.z = Math.sin(angle) * r;
+        target.y = p.baseTarget.y + Math.sin(simTime + p.noiseOffset) * 2.5;
+        if (currentState === STATE.CELEBRATION) {
+          p.targetColor.setHSL(0.88 + Math.sin(simTime + i * 0.004) * 0.12, 0.82, 0.62);
+        }
+      }
+
+      // 握拳聚能压缩特效
+      if (isFistCharging) {
+        target.multiplyScalar(1 - fistChargePower * 0.62);
+      }
+
+      // 蜡烛火焰状态控制（未点燃 vs 已点燃 vs 正在吹灭）
+      if (p.type === "flame") {
+        const isLit = p.candleIndex >= 0 && litCandles[p.candleIndex];
+        if (!isLit && currentState === STATE.LIGHTING) {
+          sizes[i] = 0.25;
+          p.targetColor.setHex(0x4b5563);
+        } else if (currentState === STATE.CELEBRATION || currentState === STATE.SURPRISE) {
+          target.y += 45;
+          sizes[i] = Math.max(0, sizes[i] * 0.9);
+        } else {
+          const flicker = Math.sin(simTime * 7 + p.noiseOffset) * 0.55;
+          target.x += flicker;
+          if (blowInfluence > 0.05) {
+            const lift = blowInfluence * 22;
+            target.y += lift;
+            target.x += (Math.random() - 0.5) * lift * 0.7;
+            p.targetColor.lerp(new THREE.Color(0xe5e7eb), 0.18);
+          }
+          sizes[i] = Math.max(0, (1.45 + Math.sin(simTime * 5 + i) * 0.25) * (1 - blowInfluence));
+        }
+      } else {
+        sizes[i] = (IS_MOBILE ? 1.4 : 1.2) + Math.sin(simTime + i) * 0.25 + musicBeat * 0.6;
+      }
+
+      p.current.lerp(target, 0.09);
+      positions[i * 3] = p.current.x;
+      positions[i * 3 + 1] = p.current.y;
+      positions[i * 3 + 2] = p.current.z;
+
+      colors[i * 3] += (p.targetColor.r - colors[i * 3]) * 0.1;
+      colors[i * 3 + 1] += (p.targetColor.g - colors[i * 3 + 1]) * 0.1;
+      colors[i * 3 + 2] += (p.targetColor.b - colors[i * 3 + 2]) * 0.1;
+    }
+
+    particleSystem.geometry.attributes.position.needsUpdate = true;
+    particleSystem.geometry.attributes.color.needsUpdate = true;
+    particleSystem.geometry.attributes.size.needsUpdate = true;
+
+    if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
+      if (!isDraggingCake) {
+        rotationVelocity *= 0.94;
+        particleSystem.rotation.y += rotationVelocity + autoRotateSpeed;
+      }
+    } else if (currentState === STATE.COUNTDOWN) {
+      particleSystem.rotation.y = Math.sin(simTime * 0.35) * 0.12;
+    } else {
+      particleSystem.rotation.y = 0;
+    }
+  }
+
+  // --- 悄悄话提示条 ---
+  function showWhisper(text, duration = 4500) {
+    if (!text) return;
+    ui.whisperToast.textContent = text;
+    ui.whisperToast.classList.add("show");
+    if (whisperTimer) clearTimeout(whisperTimer);
+    whisperTimer = setTimeout(() => {
+      ui.whisperToast.classList.remove("show");
+    }, duration);
+  }
+
+  function setStatus(text, color = "pink") {
+    ui.statusText.textContent = text;
+    const dotColors = {
+      pink: "bg-pink-400 shadow-[0_0_8px_#ff69b4]",
+      green: "bg-emerald-400 shadow-[0_0_8px_#34d399]",
+      gold: "bg-amber-300 shadow-[0_0_8px_#fcd34d]",
+    };
+    ui.statusDot.className = `w-2 h-2 rounded-full ${dotColors[color] || dotColors.pink}`;
+  }
+
+  // --- 剧情流程推进 ---
+  function enterAwakenStage() {
+    currentState = STATE.AWAKEN;
+    ui.startOverlay.classList.add("hidden");
+    ui.uiLayer.classList.add("visible");
+    ui.centerInstruction.classList.remove("hidden");
+    ui.stageCtaWrap.classList.remove("hidden");
+    ui.stageCtaBtn.textContent = "✨ 点击直接唤醒星海";
+
+    if (cameraModeEnabled) {
+      ui.camPreviewContainer.classList.remove("hidden");
+      ui.handIcon.textContent = "✋";
+      ui.instructionText.textContent = "张开手掌 唤醒星海";
+      ui.subInstruction.textContent = "对着镜头举手，或长按屏幕聚能后松开";
+      setStatus("等待手势唤醒...", "pink");
+    } else {
+      ui.handIcon.textContent = "✨";
+      ui.instructionText.textContent = "长按屏幕聚拢星光";
+      ui.subInstruction.textContent = "或点击下方按钮，开启你的生日魔法";
+      setStatus("触屏魔法模式", "pink");
+    }
+
+    let sec = 12;
+    ui.autoCountdownText.classList.remove("hidden");
+    ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
+    if (autoAwakenTimer) clearInterval(autoAwakenTimer);
+    autoAwakenTimer = setInterval(() => {
+      sec--;
+      if (sec > 0) {
+        ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
+      } else {
+        clearInterval(autoAwakenTimer);
+        autoAwakenTimer = null;
+        if (currentState === STATE.AWAKEN) startCountdownSequence();
+      }
+    }, 1000);
+  }
+
+  function startCountdownSequence() {
+    if (currentState !== STATE.AWAKEN) return;
+    if (autoAwakenTimer) {
+      clearInterval(autoAwakenTimer);
+      autoAwakenTimer = null;
+    }
+    currentState = STATE.COUNTDOWN;
+    ui.autoCountdownText.classList.add("hidden");
+    ui.stageCtaWrap.classList.add("hidden");
+    ui.centerInstruction.classList.add("hidden");
+    setStatus("星海已唤醒 ✨", "green");
+    showWhisper(CFG.stageMessages?.awaken, 4200);
+    spawnBurst(window.innerWidth / 2, window.innerHeight / 2, 34);
+
+    let step = 3;
+    transitionTo("3");
+    const timer = setInterval(() => {
+      step--;
+      if (step > 0) {
+        transitionTo(String(step));
+      } else if (step === 0) {
+        transitionTo("greet");
+        spawnBurst(window.innerWidth * 0.35, window.innerHeight * 0.4, 24);
+        spawnBurst(window.innerWidth * 0.65, window.innerHeight * 0.4, 24);
+      } else {
+        clearInterval(timer);
+        enterLightingStage();
+      }
+    }, 1050);
+  }
+
+  function enterLightingStage() {
+    currentState = STATE.LIGHTING;
+    litCandles = [false, false, false];
+    candleLitOrder = 0;
+    ui.candleDots.forEach((d) => d.classList.remove("lit"));
+
+    transitionTo("cake");
+    ui.topBanner.classList.remove("hidden");
+    ui.candleProgress.classList.remove("hidden");
+    ui.stageCtaWrap.classList.remove("hidden");
+    ui.stageCtaBtn.textContent = "🕯️ 一键点亮剩余蜡烛";
+    setStatus(cameraModeEnabled ? "☝️ 伸食指或划屏点蜡烛" : "☝️ 划过蛋糕点亮蜡烛", "gold");
+    showWhisper("☝️ 用食指隔空划过，或直接在蛋糕顶部划动，点亮 3 支蜡烛吧！", 4800);
+  }
+
+  function getCandleScreenPos(idx) {
+    const cd = CANDLE_DEFS[idx];
+    const v = new THREE.Vector3(cd.x, cd.tipY, cd.z);
+    particleSystem.updateMatrixWorld();
+    v.applyMatrix4(particleSystem.matrixWorld);
+    v.project(camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-v.y * 0.5 + 0.5) * window.innerHeight,
+    };
+  }
+
+  function checkCandleLightingAt(screenX, screenY) {
+    if (currentState !== STATE.LIGHTING) return;
+    for (let i = 0; i < CANDLE_DEFS.length; i++) {
+      if (litCandles[i]) continue;
+      const pos = getCandleScreenPos(i);
+      const dist = Math.hypot(screenX - pos.x, screenY - pos.y);
+      // 手机端给予宽松的点火命中半径
+      if (dist < (IS_MOBILE ? 64 : 52)) {
+        lightSingleCandle(i, pos.x, pos.y);
+      }
+    }
+  }
+
+  function lightSingleCandle(idx, sx, sy) {
+    if (litCandles[idx]) return;
+    litCandles[idx] = true;
+    candleLitOrder++;
+    if (ui.candleDots[idx]) ui.candleDots[idx].classList.add("lit");
+
+    const pos = sx !== undefined ? { x: sx, y: sy } : getCandleScreenPos(idx);
+    spawnBurst(pos.x, pos.y, 26, ["#ffd166", "#ff9f1c", "#ffffff", "#ff69b4"]);
+
+    const msgKeys = ["candleLit1", "candleLit2", "candleLit3"];
+    const msg = CFG.stageMessages?.[msgKeys[candleLitOrder - 1]];
+    if (msg) showWhisper(msg, 4600);
+
+    if (litCandles.every(Boolean)) {
+      ui.stageCtaWrap.classList.add("hidden");
+      setTimeout(() => {
+        if (currentState === STATE.LIGHTING) enterBlowingStage();
+      }, 1400);
+    }
+  }
+
+  function enterBlowingStage() {
+    currentState = STATE.BLOWING;
+    blowProgress = 0;
+    ui.blowBar.style.width = "0%";
+    ui.blowPanel.classList.add("active");
+    ui.candleProgress.classList.add("hidden");
+    setStatus("🌬️ 许愿并吹灭蜡烛", "gold");
+    ui.blowHintText.textContent = analyser
+      ? "🎤 闭眼许愿，对着麦克风吹气（也可长按按钮）"
+      : "🌬️ 闭眼许愿，长按下方按钮吹灭蜡烛";
+  }
+
+  function triggerWishGranted() {
+    if (currentState !== STATE.BLOWING) return;
+    currentState = STATE.SURPRISE;
+    ui.blowPanel.classList.remove("active");
+    setStatus("愿望已达成 🎉", "green");
+    showWhisper(CFG.stageMessages?.wishGranted, 4800);
+
+    spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.42, 55);
+    setTimeout(() => spawnBurst(window.innerWidth * 0.28, window.innerHeight * 0.35, 32), 260);
+    setTimeout(() => spawnBurst(window.innerWidth * 0.72, window.innerHeight * 0.35, 32), 480);
+
+    setTimeout(() => {
+      ui.surpriseLayer.classList.add("active");
+      ui.revealWrap.classList.remove("hidden");
+      ui.flipCardContainer.classList.add("hidden");
+      ui.revealGestureHint.style.display = cameraModeEnabled ? "block" : "none";
+    }, 1100);
+  }
+
+  function openGiftEnvelope() {
+    ui.revealWrap.classList.add("hidden");
+    ui.flipCardContainer.classList.remove("hidden");
+    ui.flipCardContainer.classList.remove("flipped");
+  }
+
+  function flipCardToBack() {
+    ui.flipCardContainer.classList.add("flipped");
+    currentCardPage = 0;
+    renderCardPage(0);
+  }
+
+  function renderCardPage(pageIdx) {
+    const pages = CFG.card?.pages || [];
+    if (!pages.length) return;
+    currentCardPage = Math.max(0, Math.min(pages.length - 1, pageIdx));
+    const page = pages[currentCardPage];
+
+    ui.cardPageIndicator.textContent = `${currentCardPage + 1} / ${pages.length}`;
+    ui.cardPageBadge.textContent = page.badge || "💌";
+    ui.cardPageTitle.textContent = page.title || "生日祝福";
+
+    ui.prevPageBtn.style.visibility = currentCardPage > 0 ? "visible" : "hidden";
+    const isLast = currentCardPage === pages.length - 1;
+    ui.nextPageBtn.classList.toggle("hidden", isLast);
+    ui.closeCardBtn.classList.toggle("hidden", !isLast);
+
+    startTypewriter(page.lines || []);
+  }
+
+  function startTypewriter(lines) {
+    if (typewriterTimeout) clearTimeout(typewriterTimeout);
+    const box = ui.typewriterContainer;
+    box.innerHTML = "";
+    if (REDUCED_MOTION) {
+      box.innerHTML = lines.map((l) => (l ? `<p>${escapeHtml(l)}</p>` : "<div class='h-2'></div>")).join("");
+      return;
+    }
+
+    let lineIdx = 0;
+    let charIdx = 0;
+    let currentP = document.createElement("p");
+    box.appendChild(currentP);
+
+    function step() {
+      if (lineIdx >= lines.length) return;
+      const line = lines[lineIdx];
+      if (!line) {
+        const spacer = document.createElement("div");
+        spacer.className = "h-2";
+        box.appendChild(spacer);
+        lineIdx++;
+        charIdx = 0;
+        currentP = document.createElement("p");
+        box.appendChild(currentP);
+        typewriterTimeout = setTimeout(step, 140);
+        return;
+      }
+
+      if (charIdx < line.length) {
+        currentP.textContent += line.charAt(charIdx);
+        charIdx++;
+        box.scrollTop = box.scrollHeight;
+        typewriterTimeout = setTimeout(step, 34);
+      } else {
+        lineIdx++;
+        charIdx = 0;
+        if (lineIdx < lines.length) {
+          currentP = document.createElement("p");
+          box.appendChild(currentP);
+        }
+        typewriterTimeout = setTimeout(step, 200);
+      }
+    }
+    step();
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  function closeCardToSandbox() {
+    if (typewriterTimeout) clearTimeout(typewriterTimeout);
+    ui.surpriseLayer.classList.remove("active");
+    ui.floatingGiftBtn.classList.remove("hidden");
+    ui.sandboxActions.classList.add("active");
+    currentState = STATE.CELEBRATION;
+    transitionTo("cake");
+    setStatus(cameraModeEnabled ? "✨ 魔法沙盒：✊聚星 / ✋烟花 / ✌文字" : "✨ 自由玩法：拖拽蛋糕 / 戳破彩蛋", "green");
+    spawnWishCapsules();
+    showWhisper("🎁 周围飘浮着祝福小彩蛋，戳一戳或者比手势试试看！", 4800);
+  }
+
+  function spawnWishCapsules() {
+    ui.wishCapsulesLayer.innerHTML = "";
+    const wishes = CFG.floatingWishes || [];
+    const positions = [
+      { left: "8%", top: "24%" },
+      { right: "8%", top: "28%" },
+      { left: "10%", top: "62%" },
+      { right: "10%", top: "58%" },
+    ];
+    wishes.slice(0, 4).forEach((msg, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "wish-capsule animate-float-gentle";
+      btn.style.animationDelay = `${i * 0.45}s`;
+      Object.assign(btn.style, positions[i]);
+      btn.innerHTML = `<span>✨</span><span>彩蛋 ${i + 1}</span>`;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const rect = btn.getBoundingClientRect();
+        spawnBurst(rect.left + rect.width / 2, rect.top + rect.height / 2, 22);
+        btn.classList.add("opened");
+        showWhisper(msg, 5200);
+      });
+      ui.wishCapsulesLayer.appendChild(btn);
+    });
+  }
+
+  function triggerMagicBurst(shapeKey = null) {
+    spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, 48);
+    spawnBurst(window.innerWidth * 0.25, window.innerHeight * 0.32, 26);
+    spawnBurst(window.innerWidth * 0.75, window.innerHeight * 0.32, 26);
+    if (shapeKey) {
+      transitionTo(shapeKey);
+    } else {
+      particlesData.forEach((p) => {
+        p.current.add(new THREE.Vector3((Math.random() - 0.5) * 26, (Math.random() - 0.5) * 26, (Math.random() - 0.5) * 26));
+      });
+    }
+  }
+
+  // --- 手势识别核心（基于 MediaPipe Hands 21 关键点）---
+  function dist2D(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function classifyHandGesture(lm) {
+    const wrist = lm[0];
+    const palmScale = Math.max(0.05, dist2D(wrist, lm[9]));
+    const indexUp = dist2D(wrist, lm[8]) > dist2D(wrist, lm[6]) * 1.12;
+    const middleUp = dist2D(wrist, lm[12]) > dist2D(wrist, lm[10]) * 1.12;
+    const ringUp = dist2D(wrist, lm[16]) > dist2D(wrist, lm[14]) * 1.12;
+    const pinkyUp = dist2D(wrist, lm[20]) > dist2D(wrist, lm[18]) * 1.12;
+    const thumbUp = dist2D(lm[4], lm[17]) > palmScale * 0.95;
+
+    const pinchDist = dist2D(lm[4], lm[8]);
+    if (pinchDist < palmScale * 0.34) return "PINCH";
+
+    const upCount = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
+    if (upCount === 0 && !thumbUp) return "FIST";
+    if (indexUp && !middleUp && !ringUp && !pinkyUp) return "POINTING";
+    if (indexUp && middleUp && !ringUp && !pinkyUp) return "VICTORY";
+    if (upCount >= 4) return "OPEN_PALM";
+    return "HAND";
+  }
+
+  function handleHandResults(results) {
+    const outCanvas = document.getElementById("output_canvas");
+    const ctx = outCanvas.getContext("2d");
+    ctx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+
+    const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+    if (!hasHand) {
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
+      ui.camStatusText.textContent = "NO HAND";
+      ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
+      handPointer.active = false;
+      isFistCharging = false;
+      fistChargePower = 0;
+      prevGesture = currentGesture;
+      currentGesture = "NONE";
+      ui.gestureBadge.textContent = "👋 等待手势";
+      return;
+    }
+
+    const lm = results.multiHandLandmarks[0];
+    if (typeof drawConnectors === "function" && typeof HAND_CONNECTIONS !== "undefined") {
+      drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: "#ff69b4", lineWidth: 2 });
+    }
+
+    ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]";
+    ui.camStatusText.textContent = "LIVE";
+    ui.camStatusText.className = "text-[9px] text-emerald-300 font-mono font-bold";
+
+    prevGesture = currentGesture;
+    currentGesture = classifyHandGesture(lm);
+
+    const labels = {
+      OPEN_PALM: "✋ 张开手掌",
+      POINTING: "☝️ 魔法光杖",
+      FIST: "✊ 星光聚能",
+      PINCH: "👌 隔空捏合",
+      VICTORY: "✌ 比耶彩蛋",
+      HAND: "👋 手部追踪",
+    };
+    ui.gestureBadge.textContent = labels[currentGesture] || "👋 手部追踪";
+
+    // 镜像映射到屏幕坐标（前摄自拍左右翻转）
+    const tip = lm[8];
+    const sx = (1 - tip.x) * window.innerWidth;
+    const sy = tip.y * window.innerHeight;
+    handPointer = { active: true, x: sx, y: sy };
+
+    // 食指或张手移动产生星尘光轨
+    if (currentGesture === "POINTING" || currentGesture === "OPEN_PALM") {
+      addWandSpark(sx, sy);
+    }
+
+    const now = performance.now();
+    const canFireDiscrete = now - lastGestureTriggerTime > 900;
+
+    // 1. 唤醒阶段：张开手掌直接唤醒
+    if (currentState === STATE.AWAKEN && (currentGesture === "OPEN_PALM" || currentGesture === "VICTORY")) {
+      startCountdownSequence();
+      lastGestureTriggerTime = now;
+      return;
+    }
+
+    // 2. 点蜡烛阶段：食指划过蛋糕点亮蜡烛
+    if (currentState === STATE.LIGHTING && (currentGesture === "POINTING" || currentGesture === "OPEN_PALM")) {
+      checkCandleLightingAt(sx, sy);
+    }
+
+    // 3. 握拳蓄力 -> 张手爆发（适用于 吹蜡烛后 或 沙盒阶段）
+    if (currentState === STATE.CELEBRATION || currentState === STATE.LIGHTING || currentState === STATE.BLOWING) {
+      if (currentGesture === "FIST") {
+        isFistCharging = true;
+        fistChargePower = Math.min(1, fistChargePower + 0.045);
+      } else if (prevGesture === "FIST" && currentGesture === "OPEN_PALM" && fistChargePower > 0.3) {
+        isFistCharging = false;
+        fistChargePower = 0;
+        triggerMagicBurst(currentState === STATE.CELEBRATION ? "name" : null);
+        lastGestureTriggerTime = now;
+      } else {
+        isFistCharging = false;
+        fistChargePower = Math.max(0, fistChargePower - 0.08);
+      }
+    }
+
+    // 4. 贺卡拆信阶段：捏合或比耶隔空打开卡片
+    if (currentState === STATE.SURPRISE && canFireDiscrete && (currentGesture === "PINCH" || currentGesture === "VICTORY")) {
+      if (!ui.revealWrap.classList.contains("hidden")) {
+        openGiftEnvelope();
+        lastGestureTriggerTime = now;
+      } else if (!ui.flipCardContainer.classList.contains("flipped")) {
+        flipCardToBack();
+        lastGestureTriggerTime = now;
+      }
+    }
+
+    // 5. 沙盒阶段：比耶放名字烟花，食指/捏合戳破漂浮彩蛋，掌心左右挥动旋转蛋糕
+    if (currentState === STATE.CELEBRATION) {
+      if (currentGesture === "VICTORY" && canFireDiscrete) {
+        triggerMagicBurst("greet");
+        showWhisper("✌ 收到比耶！把“" + (CFG.particleGreeting || "生日快乐") + "”送给你！", 3500);
+        lastGestureTriggerTime = now;
+      }
+      // 检测食指碰到漂浮胶囊
+      if (currentGesture === "POINTING" || currentGesture === "PINCH") {
+        document.querySelectorAll(".wish-capsule:not(.opened)").forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (sx >= r.left - 18 && sx <= r.right + 18 && sy >= r.top - 18 && sy <= r.bottom + 18) {
+            el.click();
+          }
+        });
+      }
+    }
+
+    // 旋转蛋糕（单指拖拽之外的手掌平移控制）
+    if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
+      const palmX = lm[9].x;
+      const dx = palmX - lastHandX;
+      if (currentGesture === "OPEN_PALM" && Math.abs(dx) > 0.004) {
+        rotationVelocity += dx * -0.28;
+      }
+      lastHandX = palmX;
+    }
+  }
+
+  async function initCameraHands() {
+    if (typeof Hands === "undefined") {
+      throw new Error("MediaPipe Hands 脚本未加载");
+    }
+    const video = document.querySelector(".input_video");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`,
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: IS_MOBILE ? 0 : 1,
+      minDetectionConfidence: 0.55,
+      minTrackingConfidence: 0.5,
+    });
+    hands.onResults(handleHandResults);
+
+    let lastDetectTs = 0;
+    const detectInterval = IS_MOBILE ? 75 : 50; // ~13-20 FPS 节省手机电量与发热
+    async function detectLoop(ts) {
+      if (cameraModeEnabled && video.readyState >= 2 && ts - lastDetectTs >= detectInterval) {
+        lastDetectTs = ts;
+        try {
+          await hands.send({ image: video });
+        } catch (err) {
+          console.warn("Hand frame skip:", err);
+        }
+      }
+      requestAnimationFrame(detectLoop);
+    }
+    requestAnimationFrame(detectLoop);
+  }
+
+  // --- 音频 & 麦克风吹气 ---
+  function startBgmSync() {
+    if (!CFG.bgmUrl) return;
+    bgm.volume = 0.45;
+    const p = bgm.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        ui.musicBtn.textContent = "🔇";
+      });
+    }
+  }
+
+  async function initMicBlowDetection() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AudioContextClass();
+    if (audioCtx.state === "suspended") await audioCtx.resume();
+    const src = audioCtx.createMediaStreamSource(stream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+    src.connect(analyser);
+  }
+
+  function updateBlowProgress() {
+    if (currentState !== STATE.BLOWING) return;
+    let volume = 0;
+    if (analyser && freqData) {
+      analyser.getByteFrequencyData(freqData);
+      let sum = 0;
+      for (let i = 0; i < freqData.length; i++) sum += freqData[i];
+      volume = sum / freqData.length;
+    }
+
+    if (volume > 24 || isSpacePressed || isTouchBlowing) {
+      blowProgress += isTouchBlowing || isSpacePressed ? 1.35 : 0.95;
+    } else {
+      blowProgress -= 0.32;
+    }
+    blowProgress = Math.max(0, Math.min(100, blowProgress));
+    ui.blowBar.style.width = `${blowProgress}%`;
+    if (blowProgress >= 100) triggerWishGranted();
+  }
+
+  // --- 触屏 & 鼠标交互绑定 ---
+  function bindInteractions() {
+    const canvasArea = document.getElementById("canvas-container");
+
+    const onPointerDown = (x, y) => {
+      if (currentState === STATE.AWAKEN) {
+        isFistCharging = true;
+      }
+      if (currentState === STATE.LIGHTING) {
+        addWandSpark(x, y);
+        checkCandleLightingAt(x, y);
+      }
+      if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
+        isDraggingCake = true;
+        dragMoved = false;
+        prevPointerX = x;
+        rotationVelocity = 0;
+      }
+    };
+
+    const onPointerMove = (x, y) => {
+      if (currentState === STATE.LIGHTING && isDraggingCake) {
+        addWandSpark(x, y);
+        checkCandleLightingAt(x, y);
+      }
+      if (isDraggingCake) {
+        const dx = x - prevPointerX;
+        if (Math.abs(dx) > 3) dragMoved = true;
+        rotationVelocity = dx * (IS_MOBILE ? 0.014 : 0.008);
+        particleSystem.rotation.y += rotationVelocity;
+        prevPointerX = x;
+      }
+      if (currentState === STATE.CELEBRATION && isDraggingCake) {
+        addWandSpark(x, y);
+      }
+    };
+
+    const onPointerUp = (x, y) => {
+      if (currentState === STATE.AWAKEN && isFistCharging) {
+        isFistCharging = false;
+        if (fistChargePower > 0.35) {
+          fistChargePower = 0;
+          startCountdownSequence();
+        } else {
+          fistChargePower = 0;
+        }
+      }
+      if (currentState === STATE.CELEBRATION && isDraggingCake && !dragMoved) {
+        spawnBurst(x, y, 26);
+      }
+      isDraggingCake = false;
+    };
+
+    canvasArea.addEventListener("pointerdown", (e) => onPointerDown(e.clientX, e.clientY));
+    window.addEventListener("pointermove", (e) => {
+      if (isDraggingCake || isFistCharging) onPointerMove(e.clientX, e.clientY);
+    });
+    window.addEventListener("pointerup", (e) => onPointerUp(e.clientX, e.clientY));
+    window.addEventListener("pointercancel", () => {
+      isDraggingCake = false;
+      isFistCharging = false;
+    });
+
+    // 启动按钮：模式 1（开启相机+麦克风）
+    ui.startCameraBtn.addEventListener("click", async () => {
+      ui.startCameraBtn.disabled = true;
+      ui.startCameraBtn.textContent = "正在开启魔法权限...";
+      startBgmSync();
+
+      try {
+        await initMicBlowDetection();
+      } catch {
+        // 麦克风被拒自动降级为长按按钮
+      }
+
+      try {
+        await initCameraHands();
+        cameraModeEnabled = true;
+      } catch {
+        cameraModeEnabled = false;
+        showWhisper("📷 未检测到摄像头权限，已自动切换为触屏魔法模式 ✨", 4200);
+      }
+      enterAwakenStage();
+    });
+
+    // 启动按钮：模式 2（纯触屏）
+    ui.startTouchBtn.addEventListener("click", () => {
+      cameraModeEnabled = false;
+      startBgmSync();
+      enterAwakenStage();
+    });
+
+    // 阶段兜底按钮
+    ui.stageCtaBtn.addEventListener("click", () => {
+      if (currentState === STATE.AWAKEN) {
+        startCountdownSequence();
+      } else if (currentState === STATE.LIGHTING) {
+        CANDLE_DEFS.forEach((_, idx) => {
+          if (!litCandles[idx]) lightSingleCandle(idx);
+        });
+      }
+    });
+
+    // 长按吹蜡烛按钮
+    const startBlow = (e) => {
+      e.preventDefault();
+      isTouchBlowing = true;
+    };
+    const endBlow = () => {
+      isTouchBlowing = false;
+    };
+    ui.touchBlowBtn.addEventListener("pointerdown", startBlow);
+    window.addEventListener("pointerup", endBlow);
+    window.addEventListener("pointercancel", endBlow);
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space") isSpacePressed = true;
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space") isSpacePressed = false;
+    });
+
+    // 摄像头预览折叠
+    ui.camToggleBtn.addEventListener("click", () => {
+      ui.camPreviewContainer.classList.toggle("collapsed");
+    });
+
+    // 音乐开关
+    ui.musicBtn.addEventListener("click", () => {
+      if (!CFG.bgmUrl) return;
+      if (bgm.paused) {
+        bgm.play().catch(() => {});
+        ui.musicBtn.textContent = "🎵";
+      } else {
+        bgm.pause();
+        ui.musicBtn.textContent = "🔇";
+      }
+    });
+
+    // 蛋糕配色面板
+    ui.settingsToggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ui.settingsPanel.classList.toggle("open");
+    });
+    document.addEventListener("click", (e) => {
+      if (!ui.settingsPanel.contains(e.target) && e.target !== ui.settingsToggle) {
+        ui.settingsPanel.classList.remove("open");
+      }
+    });
+
+    document.getElementById("picker-bottom").addEventListener("input", (e) => (CAKE_THEME.bottom = e.target.value));
+    document.getElementById("picker-top").addEventListener("input", (e) => (CAKE_THEME.top = e.target.value));
+    document.getElementById("picker-cream").addEventListener("input", (e) => (CAKE_THEME.cream = e.target.value));
+
+    const presets = {
+      berry: { bottom: "#FF69B4", top: "#FFB6C1", cream: "#FFFFFF" },
+      taro: { bottom: "#9D4EDD", top: "#E0AAFF", cream: "#FFF0F6" },
+      starry: { bottom: "#3B82F6", top: "#93C5FD", cream: "#F8FAFC" },
+      caramel: { bottom: "#F59E0B", top: "#FDE68A", cream: "#FFFBEB" },
+    };
+    document.querySelectorAll(".preset-dot").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = presets[btn.dataset.preset];
+        if (!p) return;
+        Object.assign(CAKE_THEME, p);
+        document.getElementById("picker-bottom").value = p.bottom;
+        document.getElementById("picker-top").value = p.top;
+        document.getElementById("picker-cream").value = p.cream;
+      });
+    });
+
+    // 礼物信封 & 卡片交互
+    ui.revealBtn.addEventListener("click", openGiftEnvelope);
+    ui.nextSurpriseBtn.addEventListener("click", flipCardToBack);
+    ui.prevPageBtn.addEventListener("click", () => renderCardPage(currentCardPage - 1));
+    ui.nextPageBtn.addEventListener("click", () => renderCardPage(currentCardPage + 1));
+    ui.closeCardBtn.addEventListener("click", closeCardToSandbox);
+    ui.floatingGiftBtn.addEventListener("click", () => {
+      ui.surpriseLayer.classList.add("active");
+      ui.revealWrap.classList.add("hidden");
+      ui.flipCardContainer.classList.remove("hidden");
+      ui.flipCardContainer.classList.remove("flipped");
+    });
+
+    // 卡片背面手机左右滑动翻页
+    let swipeStartX = 0;
+    ui.cardBackSwipeArea.addEventListener("touchstart", (e) => {
+      swipeStartX = e.touches[0].clientX;
+    }, { passive: true });
+    ui.cardBackSwipeArea.addEventListener("touchend", (e) => {
+      const dx = e.changedTouches[0].clientX - swipeStartX;
+      const total = (CFG.card?.pages || []).length;
+      if (dx < -48 && currentCardPage < total - 1) renderCardPage(currentCardPage + 1);
+      else if (dx > 48 && currentCardPage > 0) renderCardPage(currentCardPage - 1);
+    }, { passive: true });
+
+    // 沙盒快捷按钮
+    let morphToggle = false;
+    ui.fxFireworkBtn.addEventListener("click", () => triggerMagicBurst(null));
+    ui.fxMorphBtn.addEventListener("click", () => {
+      morphToggle = !morphToggle;
+      triggerMagicBurst(morphToggle ? "name" : "greet");
+    });
+    ui.fxCakeBtn.addEventListener("click", () => transitionTo("cake"));
+  }
+
+  // --- 主动画循环 ---
+  function animate() {
+    requestAnimationFrame(animate);
+    if (currentState === STATE.AWAKEN && isFistCharging) {
+      fistChargePower = Math.min(1, fistChargePower + 0.025);
+      if (fistChargePower >= 1) {
+        isFistCharging = false;
+        fistChargePower = 0;
+        startCountdownSequence();
+      }
+    }
+    updateBlowProgress();
+    updateParticles();
+    renderer.render(scene, camera);
+    renderFxCanvas();
+  }
+
+  // --- 启动 ---
+  applyConfigToDOM();
+  initThree();
+  bindInteractions();
+  animate();
+})();
