@@ -45,6 +45,10 @@
   let isTouchBlowing = false;
   let isFistCharging = false;
   let fistChargePower = 0;
+  let lastFistTime = 0;
+  let peakFistCharge = 0;
+  let sandboxShapeIdx = 2; // 0: name, 1: greet, 2: cake
+  let touchHoldTimer = null;
 
   // 旋转与拖拽
   let rotationVelocity = 0;
@@ -574,7 +578,8 @@
 
       // 握拳聚能压缩特效
       if (isFistCharging) {
-        target.multiplyScalar(1 - fistChargePower * 0.62);
+        target.multiplyScalar(1 - fistChargePower * 0.78);
+        p.targetColor.lerp(new THREE.Color(0xffd166), fistChargePower * 0.45);
       }
 
       // 蜡烛火焰状态控制（未点燃 vs 已点燃 vs 正在吹灭）
@@ -601,7 +606,7 @@
         sizes[i] = (IS_MOBILE ? 1.4 : 1.2) + Math.sin(simTime + i) * 0.25 + musicBeat * 0.6;
       }
 
-      p.current.lerp(target, 0.09);
+      p.current.lerp(target, isFistCharging ? 0.16 : 0.09);
       positions[i * 3] = p.current.x;
       positions[i * 3 + 1] = p.current.y;
       positions[i * 3 + 2] = p.current.z;
@@ -929,16 +934,24 @@
     });
   }
 
-  function triggerMagicBurst(shapeKey = null) {
-    spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, 48);
+  function triggerMagicBurst(shapeKey = null, originX = null, originY = null) {
+    const cx = originX ?? window.innerWidth * 0.5;
+    const cy = originY ?? window.innerHeight * 0.45;
+    spawnBurst(cx, cy, 52);
+    spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, 42);
     spawnBurst(window.innerWidth * 0.25, window.innerHeight * 0.32, 26);
     spawnBurst(window.innerWidth * 0.75, window.innerHeight * 0.32, 26);
+
+    // 3D 粒子先向外径向炸开，再聚合成目标形状
+    particlesData.forEach((p) => {
+      const dir = p.current.clone();
+      if (dir.lengthSq() < 0.01) dir.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
+      dir.normalize();
+      p.current.addScaledVector(dir, 14 + Math.random() * 14);
+    });
+
     if (shapeKey) {
       transitionTo(shapeKey);
-    } else {
-      particlesData.forEach((p) => {
-        p.current.add(new THREE.Vector3((Math.random() - 0.5) * 26, (Math.random() - 0.5) * 26, (Math.random() - 0.5) * 26));
-      });
     }
   }
 
@@ -950,20 +963,26 @@
   function classifyHandGesture(lm) {
     const wrist = lm[0];
     const palmScale = Math.max(0.05, dist2D(wrist, lm[9]));
-    const indexUp = dist2D(wrist, lm[8]) > dist2D(wrist, lm[6]) * 1.12;
-    const middleUp = dist2D(wrist, lm[12]) > dist2D(wrist, lm[10]) * 1.12;
-    const ringUp = dist2D(wrist, lm[16]) > dist2D(wrist, lm[14]) * 1.12;
-    const pinkyUp = dist2D(wrist, lm[20]) > dist2D(wrist, lm[18]) * 1.12;
-    const thumbUp = dist2D(lm[4], lm[17]) > palmScale * 0.95;
-
-    const pinchDist = dist2D(lm[4], lm[8]);
-    if (pinchDist < palmScale * 0.34) return "PINCH";
+    const indexUp = dist2D(wrist, lm[8]) > dist2D(wrist, lm[6]) * 1.1;
+    const middleUp = dist2D(wrist, lm[12]) > dist2D(wrist, lm[10]) * 1.1;
+    const ringUp = dist2D(wrist, lm[16]) > dist2D(wrist, lm[14]) * 1.1;
+    const pinkyUp = dist2D(wrist, lm[20]) > dist2D(wrist, lm[18]) * 1.1;
 
     const upCount = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
-    if (upCount === 0 && !thumbUp) return "FIST";
+    const indexTightCurled = dist2D(wrist, lm[8]) <= dist2D(wrist, lm[6]) * 1.05;
+
+    // 优先判断握拳：四指全部收拢（即使拇指贴在食指旁或略微张开也算握拳）
+    if (upCount === 0 && indexTightCurled) return "FIST";
+
+    const pinchDist = dist2D(lm[4], lm[8]);
+    if (pinchDist < palmScale * 0.34 && (middleUp || ringUp || pinkyUp || !indexTightCurled)) {
+      return "PINCH";
+    }
+
+    if (upCount === 0) return "FIST";
     if (indexUp && !middleUp && !ringUp && !pinkyUp) return "POINTING";
     if (indexUp && middleUp && !ringUp && !pinkyUp) return "VICTORY";
-    if (upCount >= 4) return "OPEN_PALM";
+    if (upCount >= 3) return "OPEN_PALM";
     return "HAND";
   }
 
@@ -1034,19 +1053,46 @@
       checkCandleLightingAt(sx, sy);
     }
 
-    // 3. 握拳蓄力 -> 张手爆发（适用于 吹蜡烛后 或 沙盒阶段）
+    // 3. 握拳蓄力 -> 张手爆发（允许中间 1~2 帧过渡手势，750ms 内张开手掌即刻触发）
     if (currentState === STATE.CELEBRATION || currentState === STATE.LIGHTING || currentState === STATE.BLOWING) {
       if (currentGesture === "FIST") {
         isFistCharging = true;
-        fistChargePower = Math.min(1, fistChargePower + 0.045);
-      } else if (prevGesture === "FIST" && currentGesture === "OPEN_PALM" && fistChargePower > 0.3) {
+        fistChargePower = Math.min(1, fistChargePower + 0.14);
+        peakFistCharge = Math.max(peakFistCharge, fistChargePower);
+        lastFistTime = now;
+      } else if (
+        currentGesture === "OPEN_PALM" &&
+        now - lastFistTime < 750 &&
+        peakFistCharge >= 0.12 &&
+        now - lastGestureTriggerTime > 650
+      ) {
         isFistCharging = false;
         fistChargePower = 0;
-        triggerMagicBurst(currentState === STATE.CELEBRATION ? "name" : null);
+        peakFistCharge = 0;
+        lastFistTime = 0;
         lastGestureTriggerTime = now;
+
+        if (currentState === STATE.CELEBRATION) {
+          sandboxShapeIdx = (sandboxShapeIdx + 1) % 3;
+          const nextShape = ["name", "greet", "cake"][sandboxShapeIdx];
+          triggerMagicBurst(nextShape, sx, sy);
+          const label =
+            nextShape === "name"
+              ? CFG.friendName || "你"
+              : nextShape === "greet"
+                ? CFG.particleGreeting || "生日快乐"
+                : "生日蛋糕";
+          showWhisper(`✨ 星光绽放！为你聚成「${label}」`, 3200);
+        } else {
+          triggerMagicBurst(null, sx, sy);
+          showWhisper("✨ 哇！星光在掌心绽放了~", 2800);
+        }
       } else {
         isFistCharging = false;
         fistChargePower = Math.max(0, fistChargePower - 0.08);
+        if (now - lastFistTime > 750) {
+          peakFistCharge = 0;
+        }
       }
     }
 
@@ -1063,7 +1109,8 @@
 
     // 5. 沙盒阶段：比耶放名字烟花，食指/捏合戳破漂浮彩蛋，掌心左右挥动旋转蛋糕
     if (currentState === STATE.CELEBRATION) {
-      if (currentGesture === "VICTORY" && canFireDiscrete) {
+      // 刚松开握拳的 500ms 过渡窗口内不误触比耶彩蛋，优先留给“张手绽放”
+      if (currentGesture === "VICTORY" && canFireDiscrete && now - lastFistTime > 500) {
         triggerMagicBurst("greet");
         showWhisper("✌ 收到比耶！把“" + (CFG.particleGreeting || "生日快乐") + "”送给你！", 3500);
         lastGestureTriggerTime = now;
@@ -1190,6 +1237,14 @@
         dragMoved = false;
         prevPointerX = x;
         rotationVelocity = 0;
+        if (currentState === STATE.CELEBRATION) {
+          if (touchHoldTimer) clearTimeout(touchHoldTimer);
+          touchHoldTimer = setTimeout(() => {
+            if (isDraggingCake && !dragMoved && currentState === STATE.CELEBRATION) {
+              isFistCharging = true;
+            }
+          }, 220);
+        }
       }
     };
 
@@ -1200,7 +1255,14 @@
       }
       if (isDraggingCake) {
         const dx = x - prevPointerX;
-        if (Math.abs(dx) > 3) dragMoved = true;
+        if (Math.abs(dx) > 4) {
+          dragMoved = true;
+          if (touchHoldTimer) {
+            clearTimeout(touchHoldTimer);
+            touchHoldTimer = null;
+          }
+          if (currentState === STATE.CELEBRATION) isFistCharging = false;
+        }
         rotationVelocity = dx * (IS_MOBILE ? 0.014 : 0.008);
         particleSystem.rotation.y += rotationVelocity;
         prevPointerX = x;
@@ -1211,6 +1273,10 @@
     };
 
     const onPointerUp = (x, y) => {
+      if (touchHoldTimer) {
+        clearTimeout(touchHoldTimer);
+        touchHoldTimer = null;
+      }
       if (currentState === STATE.AWAKEN && isFistCharging) {
         isFistCharging = false;
         if (fistChargePower > 0.35) {
@@ -1220,8 +1286,17 @@
           fistChargePower = 0;
         }
       }
-      if (currentState === STATE.CELEBRATION && isDraggingCake && !dragMoved) {
-        spawnBurst(x, y, 26);
+      if (currentState === STATE.CELEBRATION) {
+        if (isFistCharging && fistChargePower > 0.15) {
+          isFistCharging = false;
+          fistChargePower = 0;
+          sandboxShapeIdx = (sandboxShapeIdx + 1) % 3;
+          triggerMagicBurst(["name", "greet", "cake"][sandboxShapeIdx], x, y);
+        } else if (isDraggingCake && !dragMoved) {
+          spawnBurst(x, y, 26);
+        }
+        isFistCharging = false;
+        fistChargePower = 0;
       }
       isDraggingCake = false;
     };
@@ -1388,6 +1463,8 @@
         fistChargePower = 0;
         startCountdownSequence();
       }
+    } else if (currentState === STATE.CELEBRATION && isFistCharging && isDraggingCake) {
+      fistChargePower = Math.min(1, fistChargePower + 0.03);
     }
     updateBlowProgress();
     updateParticles();
