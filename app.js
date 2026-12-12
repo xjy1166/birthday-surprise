@@ -317,27 +317,41 @@
       c.height = 256;
       const ctx = c.getContext("2d");
       const len = (text || "").length;
-      const fontSize = len <= 1 ? 156 : len <= 3 ? 116 : 82;
-      ctx.font = `bold ${fontSize}px "Noto Serif SC", "PingFang SC", sans-serif`;
+      const isSingleDigit = len <= 1;
+      const fontSize = isSingleDigit ? 186 : len <= 3 ? 120 : 84;
+      ctx.font = `900 ${fontSize}px "Noto Serif SC", "PingFang SC", sans-serif`;
       ctx.fillStyle = "white";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(text, 256, 128);
 
       const data = ctx.getImageData(0, 0, 512, 256).data;
-      const step = len <= 1 ? 3 : 2;
-      const scale = len <= 1 ? 0.24 : 0.16;
+      const step = 2;
+      const scale = isSingleDigit ? 0.2 : 0.16;
       for (let y = 0; y < 256; y += step) {
         for (let x = 0; x < 512; x += step) {
-          if (data[(y * 512 + x) * 4 + 3] > 140) {
+          if (data[(y * 512 + x) * 4 + 3] > 120) {
+            const ny = 1 - y / 256;
             const nx = x / 512;
-            const hue = (0.86 + nx * 0.24) % 1.0; // 玫红 -> 珊瑚橙金 -> 琥珀金渐变
+            const hue = isSingleDigit ? (0.88 + ny * 0.22) % 1.0 : (0.86 + nx * 0.24) % 1.0;
+            const col = new THREE.Color().setHSL(hue, 0.98, isSingleDigit ? 0.66 : 0.64);
+            const px = (x - 256) * scale;
+            const py = -(y - 128) * scale;
             points.push({
-              vec: new THREE.Vector3((x - 256) * scale, -(y - 128) * scale, (Math.random() - 0.5) * 0.5),
+              vec: new THREE.Vector3(px, py, isSingleDigit ? 0.55 : (Math.random() - 0.5) * 0.4),
               type: "text",
-              size: 0.92,
-              color: new THREE.Color().setHSL(hue, 0.95, 0.62),
+              size: isSingleDigit ? 1.28 : 1.06,
+              color: col,
             });
+            // 倒计时单数字额外叠加背层微粒，增加厚度与饱和亮度
+            if (isSingleDigit) {
+              points.push({
+                vec: new THREE.Vector3(px, py, -0.55),
+                type: "text",
+                size: 1.18,
+                color: col.clone().offsetHSL(0.02, 0, 0.04),
+              });
+            }
           }
         }
       }
@@ -571,7 +585,7 @@
         p.normY = typeof targets[i].normY === "number" ? targets[i].normY : 0;
         p.shadeFactor = typeof targets[i].shadeFactor === "number" ? targets[i].shadeFactor : 1;
         p.targetColor = targets[i].color ? targets[i].color.clone() : new THREE.Color(0xffffff);
-        const burst = 2.4;
+        const burst = key === "3" || key === "2" || key === "1" ? 0.7 : 2.4;
         p.current.add(
           new THREE.Vector3((Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst)
         );
@@ -807,7 +821,8 @@
         sizes[i] = Math.max(0.35, (base + twinkle + musicBeat * 0.35) * revealBoost);
       }
 
-      p.current.lerp(target, isFistCharging ? 0.16 : cakeRevealing ? 0.14 : 0.09);
+      const lerpSpeed = isFistCharging ? 0.16 : currentState === STATE.COUNTDOWN ? 0.19 : cakeRevealing ? 0.14 : 0.09;
+      p.current.lerp(target, lerpSpeed);
       positions[i * 3] = p.current.x;
       positions[i * 3 + 1] = p.current.y;
       positions[i * 3 + 2] = p.current.z;
