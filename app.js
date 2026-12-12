@@ -173,23 +173,23 @@
   }
 
   // --- 3D Three.js 场景 ---
-  const PARTICLE_COUNT = IS_MOBILE ? 3400 : 6200;
+  const PARTICLE_COUNT = IS_MOBILE ? 7200 : 11500;
 
   function initThree() {
     const container = document.getElementById("canvas-container");
     scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x05020a, 0.0022);
+    scene.fog = new THREE.FogExp2(0x05020a, 0.0018);
 
-    camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 1000);
     updateCameraDistance();
 
     renderer = new THREE.WebGLRenderer({
-      antialias: !IS_MOBILE,
+      antialias: true,
       alpha: true,
       powerPreference: "high-performance",
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
     container.appendChild(renderer.domElement);
 
     resizeFxCanvas();
@@ -201,6 +201,9 @@
       updateCameraDistance();
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      if (particleSystem?.material?.uniforms?.uPixelRatio) {
+        particleSystem.material.uniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2.5);
+      }
       resizeFxCanvas();
     });
   }
@@ -216,20 +219,6 @@
     fxCanvas.width = Math.floor(window.innerWidth * dpr);
     fxCanvas.height = Math.floor(window.innerHeight * dpr);
     fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-
-  function getCircleTexture() {
-    const c = document.createElement("canvas");
-    c.width = 64;
-    c.height = 64;
-    const ctx = c.getContext("2d");
-    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    g.addColorStop(0, "rgba(255,255,255,1)");
-    g.addColorStop(0.45, "rgba(255,230,245,0.75)");
-    g.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 64);
-    return new THREE.CanvasTexture(c);
   }
 
   function createParticles() {
@@ -250,7 +239,7 @@
       colors[i * 3] = baseCol.r;
       colors[i * 3 + 1] = baseCol.g;
       colors[i * 3 + 2] = baseCol.b;
-      sizes[i] = 1.1;
+      sizes[i] = 0.8;
 
       particlesData.push({
         current: new THREE.Vector3(x, y, z),
@@ -259,24 +248,52 @@
         type: "bg",
         layer: null,
         candleIndex: -1,
+        baseSize: 0.78,
         targetColor: baseCol.clone(),
         noiseOffset: Math.random() * 100,
         angle: Math.random() * Math.PI * 2,
-        radius: 18 + Math.random() * 38,
-        orbitSpeed: (Math.random() - 0.5) * 0.018,
+        radius: 18 + Math.random() * 40,
+        orbitSpeed: (Math.random() - 0.5) * 0.016,
       });
     }
 
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    geometry.setAttribute("size", new THREE.BufferAttribute(sizes, 1));
+    geometry.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
 
-    const material = new THREE.PointsMaterial({
-      size: IS_MOBILE ? 1.5 : 1.25,
-      vertexColors: true,
-      map: getCircleTexture(),
+    // 高清自定义着色器：锐利核心 + 微量星芒，彻底消除模糊一团
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2.5) },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute vec3 aColor;
+        varying vec3 vColor;
+        uniform float uPixelRatio;
+        void main() {
+          vColor = aColor;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize * uPixelRatio * (165.0 / max(1.0, -mvPosition.z)), 1.2, 16.0);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        void main() {
+          vec2 uv = gl_PointCoord - vec2(0.5);
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float core = smoothstep(0.22, 0.03, d);
+          float halo = smoothstep(0.5, 0.14, d) * 0.26;
+          float crossSpark = exp(-abs(uv.x) * 18.0) * exp(-abs(uv.y) * 5.5)
+                           + exp(-abs(uv.y) * 18.0) * exp(-abs(uv.x) * 5.5);
+          float alpha = clamp(core + halo + crossSpark * 0.22, 0.0, 1.0);
+          vec3 finalCol = mix(vColor, vec3(1.0), core * 0.32);
+          gl_FragColor = vec4(finalCol, alpha * 0.84);
+        }
+      `,
       transparent: true,
-      opacity: 0.9,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -289,101 +306,207 @@
     const points = [];
     if (type === "text") {
       const c = document.createElement("canvas");
-      c.width = 360;
-      c.height = 180;
+      c.width = 512;
+      c.height = 256;
       const ctx = c.getContext("2d");
       const len = (text || "").length;
-      const fontSize = len <= 1 ? 110 : len <= 3 ? 84 : 58;
+      const fontSize = len <= 1 ? 156 : len <= 3 ? 116 : 82;
       ctx.font = `bold ${fontSize}px "Noto Serif SC", "PingFang SC", sans-serif`;
       ctx.fillStyle = "white";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(text, 180, 90);
+      ctx.fillText(text, 256, 128);
 
-      const data = ctx.getImageData(0, 0, 360, 180).data;
-      const step = IS_MOBILE ? 3 : 2;
-      const scale = len <= 1 ? 0.34 : 0.23;
-      for (let y = 0; y < 180; y += step) {
-        for (let x = 0; x < 360; x += step) {
-          if (data[(y * 360 + x) * 4 + 3] > 120) {
+      const data = ctx.getImageData(0, 0, 512, 256).data;
+      const step = len <= 1 ? 3 : 2;
+      const scale = len <= 1 ? 0.24 : 0.16;
+      for (let y = 0; y < 256; y += step) {
+        for (let x = 0; x < 512; x += step) {
+          if (data[(y * 512 + x) * 4 + 3] > 140) {
             points.push({
-              vec: new THREE.Vector3((x - 180) * scale, -(y - 90) * scale, (Math.random() - 0.5) * 1.6),
+              vec: new THREE.Vector3((x - 256) * scale, -(y - 128) * scale, (Math.random() - 0.5) * 0.5),
               type: "text",
+              size: 0.85,
               color: new THREE.Color().setHSL(0.88 + Math.random() * 0.1, 0.85, 0.72),
             });
           }
         }
       }
     } else if (type === "cake") {
+      const gold = new THREE.Color(0xfcd34d);
+      const pearlCol = new THREE.Color(0xfff5f8);
+
+      // 1. 金色蛋糕托盘底座（增强立体轮廓）
+      const platePoints = IS_MOBILE ? 220 : 320;
+      for (let i = 0; i < platePoints; i++) {
+        const theta = (i / platePoints) * Math.PI * 2;
+        points.push({
+          vec: new THREE.Vector3(18.2 * Math.cos(theta), -15.3, 18.2 * Math.sin(theta)),
+          type: "plate",
+          size: 0.95,
+          color: gold,
+        });
+      }
+      for (let i = 0; i < 120; i++) {
+        const theta = (i / 120) * Math.PI * 2;
+        points.push({
+          vec: new THREE.Vector3(8.5 * Math.cos(theta), -18.2, 8.5 * Math.sin(theta)),
+          type: "plate",
+          size: 0.85,
+          color: gold,
+        });
+      }
+      for (let s = 0; s < 12; s++) {
+        const theta = (s / 12) * Math.PI * 2;
+        for (let y = -18.2; y <= -15.3; y += 0.45) {
+          points.push({
+            vec: new THREE.Vector3(3.2 * Math.cos(theta), y, 3.2 * Math.sin(theta)),
+            type: "plate",
+            size: 0.75,
+            color: gold,
+          });
+        }
+      }
+
+      // 2. 双层蛋糕主体 + 轮廓环 + 奶油波浪裱花 + 淋面滴落
       const layers = [
-        { y: -15, r: 16, h: 9.5, type: "bottom" },
-        { y: -5.5, r: 11.5, h: 7.5, type: "top" },
+        { y: -15, r: 16, h: 9.5, type: "bottom", cols: 48, rows: 15, drips: 16 },
+        { y: -5.5, r: 11.5, h: 7.5, type: "top", cols: 40, rows: 13, drips: 14 },
       ];
       layers.forEach((l) => {
-        const bodyCount = IS_MOBILE ? 620 : 1200;
-        for (let i = 0; i < bodyCount; i++) {
-          const theta = Math.random() * Math.PI * 2;
-          const r = l.r * (0.94 + Math.random() * 0.06);
-          const h = Math.random() * l.h;
-          points.push({
-            vec: new THREE.Vector3(r * Math.cos(theta), l.y + h, r * Math.sin(theta)),
-            type: "cake",
-            layer: l.type,
-          });
+        // 规则经纬点阵柱面，轮廓比纯随机散点清晰得多
+        for (let row = 0; row <= l.rows; row++) {
+          const hy = l.y + (row / l.rows) * l.h;
+          const ringCols = row === 0 || row === l.rows ? l.cols * 3 : l.cols;
+          for (let col = 0; col < ringCols; col++) {
+            const theta = (col / ringCols) * Math.PI * 2 + (row % 2) * (Math.PI / ringCols);
+            points.push({
+              vec: new THREE.Vector3(l.r * Math.cos(theta), hy, l.r * Math.sin(theta)),
+              type: "cake",
+              layer: l.type,
+              size: row === 0 || row === l.rows ? 0.82 : 0.68,
+            });
+          }
         }
-        const creamCount = IS_MOBILE ? 280 : 480;
-        for (let i = 0; i < creamCount; i++) {
-          const theta = Math.random() * Math.PI * 2;
-          const r = Math.random() * l.r;
+
+        // 顶部奶油圆盘（黄金螺线均匀分布，不结块）
+        const creamDiscCount = IS_MOBILE ? 420 : 650;
+        const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+        for (let i = 0; i < creamDiscCount; i++) {
+          const r = l.r * 0.96 * Math.sqrt((i + 0.5) / creamDiscCount);
+          const theta = i * goldenAngle;
           points.push({
-            vec: new THREE.Vector3(r * Math.cos(theta), l.y + l.h, r * Math.sin(theta)),
+            vec: new THREE.Vector3(r * Math.cos(theta), l.y + l.h + 0.05, r * Math.sin(theta)),
             type: "cake",
             layer: "cream",
+            size: 0.66,
           });
         }
-        for (let i = 0; i < 80; i++) {
+
+        // 波浪奶油花边（上下边缘）
+        const pipingCount = IS_MOBILE ? 200 : 300;
+        for (let i = 0; i < pipingCount; i++) {
+          const theta = (i / pipingCount) * Math.PI * 2;
+          const wave = Math.sin(theta * 16) * 0.45;
+          points.push({
+            vec: new THREE.Vector3((l.r + 0.25) * Math.cos(theta), l.y + l.h + 0.28 + wave, (l.r + 0.25) * Math.sin(theta)),
+            type: "cake",
+            layer: "cream",
+            size: 0.95,
+          });
+        }
+
+        // 3D 奶油淋面滴落（沿着边缘自然垂落）
+        for (let d = 0; d < l.drips; d++) {
+          const theta = (d / l.drips) * Math.PI * 2 + 0.15;
+          const dripLen = 1.6 + ((Math.sin(d * 3.7) * 0.5 + 0.5) * 3.2);
+          const steps = 7;
+          for (let k = 1; k <= steps; k++) {
+            const dy = (k / steps) * dripLen;
+            points.push({
+              vec: new THREE.Vector3((l.r + 0.22) * Math.cos(theta), l.y + l.h - dy, (l.r + 0.22) * Math.sin(theta)),
+              type: "cake",
+              layer: "cream",
+              size: k === steps ? 1.05 : 0.78,
+            });
+          }
+        }
+
+        // 糖粒彩色点缀
+        for (let i = 0; i < 64; i++) {
           const theta = Math.random() * Math.PI * 2;
-          const r = l.r + 0.25;
-          const h = Math.random() * l.h;
+          const r = l.r + 0.35;
+          const h = 0.6 + Math.random() * (l.h - 1.2);
           points.push({
             vec: new THREE.Vector3(r * Math.cos(theta), l.y + h, r * Math.sin(theta)),
-            type: "cake",
-            color: new THREE.Color().setHSL(Math.random(), 1, 0.65),
+            type: "sprinkle",
+            size: 0.92,
+            color: new THREE.Color().setHSL(Math.random(), 0.95, 0.68),
           });
         }
       });
 
-      // 3 支独立位置的蜡烛
-      const candleBaseY = 2.0;
-      CANDLE_DEFS.forEach((cd, idx) => {
-        const stickCount = IS_MOBILE ? 95 : 150;
-        for (let i = 0; i < stickCount; i++) {
-          const h = Math.random() * cd.h;
-          const r = Math.random() * 0.72;
-          const theta = Math.random() * Math.PI * 2;
-          const col = Math.sin(h * 1.8 + theta) > 0 ? new THREE.Color(0xff4d6d) : new THREE.Color(0xffffff);
+      // 3. 顶层 12 颗莓果 & 珍珠皇冠
+      for (let b = 0; b < 12; b++) {
+        const theta = (b / 12) * Math.PI * 2;
+        const bx = 9.4 * Math.cos(theta);
+        const bz = 9.4 * Math.sin(theta);
+        const by = 2.65;
+        const isBerry = b % 2 === 0;
+        const berryCol = isBerry ? new THREE.Color(0xf43f5e) : pearlCol;
+        for (let k = 0; k < 14; k++) {
+          const phi = Math.acos(1 - (2 * (k + 0.5)) / 14);
+          const lam = Math.PI * (1 + Math.sqrt(5)) * k;
+          const sr = isBerry ? 0.62 : 0.45;
           points.push({
-            vec: new THREE.Vector3(cd.x + r * Math.cos(theta), candleBaseY + h, cd.z + r * Math.sin(theta)),
-            type: "candle",
-            candleIndex: idx,
-            color: col,
+            vec: new THREE.Vector3(
+              bx + sr * Math.sin(phi) * Math.cos(lam),
+              by + sr * Math.cos(phi),
+              bz + sr * Math.sin(phi) * Math.sin(lam)
+            ),
+            type: "sprinkle",
+            size: 0.85,
+            color: berryCol,
           });
         }
+      }
 
-        const flameBaseY = candleBaseY + cd.h;
-        const flameCount = IS_MOBILE ? 120 : 200;
+      // 4. 3 支螺旋条纹蜡烛 + 清晰泪滴火焰
+      const candleBaseY = 2.0;
+      CANDLE_DEFS.forEach((cd, idx) => {
+        const stickRows = 16;
+        const stickCols = 14;
+        for (let rIdx = 0; rIdx <= stickRows; rIdx++) {
+          const h = (rIdx / stickRows) * cd.h;
+          for (let cIdx = 0; cIdx < stickCols; cIdx++) {
+            const theta = (cIdx / stickCols) * Math.PI * 2;
+            const r = 0.68;
+            const col = Math.sin(h * 1.9 + theta) > 0 ? new THREE.Color(0xff4d6d) : new THREE.Color(0xffffff);
+            points.push({
+              vec: new THREE.Vector3(cd.x + r * Math.cos(theta), candleBaseY + h, cd.z + r * Math.sin(theta)),
+              type: "candle",
+              candleIndex: idx,
+              size: 0.72,
+              color: col,
+            });
+          }
+        }
+
+        const flameBaseY = candleBaseY + cd.h + 0.3;
+        const flameCount = IS_MOBILE ? 140 : 210;
         for (let i = 0; i < flameCount; i++) {
           const u = Math.random();
-          const h = u * 5.6;
-          const r = (1 - u) * 1.65 * Math.random();
+          const h = u * 5.2;
+          const r = Math.sin(u * Math.PI) * 1.15 * Math.sqrt(Math.random());
           const theta = Math.random() * Math.PI * 2;
-          let col = new THREE.Color(0xffaa00);
+          let col = new THREE.Color(0xffb703);
           if (u < 0.22) col.setHex(0x60a5fa);
-          else if (u > 0.7) col.setHex(0xff5500);
+          else if (u > 0.7) col.setHex(0xfb5607);
           points.push({
             vec: new THREE.Vector3(cd.x + r * Math.cos(theta), flameBaseY + h, cd.z + r * Math.sin(theta)),
             type: "flame",
             candleIndex: idx,
+            size: 1.25,
             color: col,
           });
         }
@@ -413,8 +536,9 @@
         p.type = targets[i].type;
         p.layer = targets[i].layer || null;
         p.candleIndex = typeof targets[i].candleIndex === "number" ? targets[i].candleIndex : -1;
+        p.baseSize = targets[i].size || 0.78;
         p.targetColor = targets[i].color ? targets[i].color.clone() : new THREE.Color(0xffffff);
-        const burst = 2.6;
+        const burst = 2.4;
         p.current.add(
           new THREE.Vector3((Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst)
         );
@@ -426,7 +550,8 @@
         p.type = "bg";
         p.layer = null;
         p.candleIndex = -1;
-        p.targetColor = new THREE.Color(0x3a1c4a);
+        p.baseSize = 0.65;
+        p.targetColor = new THREE.Color(0x4c1d6e);
       }
     });
   }
@@ -534,8 +659,8 @@
   // --- 3D 粒子主更新循环 ---
   function updateParticles() {
     const positions = particleSystem.geometry.attributes.position.array;
-    const colors = particleSystem.geometry.attributes.color.array;
-    const sizes = particleSystem.geometry.attributes.size.array;
+    const colors = particleSystem.geometry.attributes.aColor.array;
+    const sizes = particleSystem.geometry.attributes.aSize.array;
     simTime += 0.02;
 
     const blowInfluence = blowProgress / 100;
@@ -592,7 +717,7 @@
           target.y += 45;
           sizes[i] = Math.max(0, sizes[i] * 0.9);
         } else {
-          const flicker = Math.sin(simTime * 7 + p.noiseOffset) * 0.55;
+          const flicker = Math.sin(simTime * 7 + p.noiseOffset) * 0.45;
           target.x += flicker;
           if (blowInfluence > 0.05) {
             const lift = blowInfluence * 22;
@@ -600,10 +725,12 @@
             target.x += (Math.random() - 0.5) * lift * 0.7;
             p.targetColor.lerp(new THREE.Color(0xe5e7eb), 0.18);
           }
-          sizes[i] = Math.max(0, (1.45 + Math.sin(simTime * 5 + i) * 0.25) * (1 - blowInfluence));
+          sizes[i] = Math.max(0, (1.25 + Math.sin(simTime * 5 + i) * 0.2) * (1 - blowInfluence));
         }
       } else {
-        sizes[i] = (IS_MOBILE ? 1.4 : 1.2) + Math.sin(simTime + i) * 0.25 + musicBeat * 0.6;
+        const base = p.baseSize || 0.78;
+        const twinkle = p.type === "bg" || p.type === "sprinkle" ? Math.sin(simTime * 2.5 + i) * 0.22 : 0;
+        sizes[i] = Math.max(0.35, base + twinkle + musicBeat * 0.35);
       }
 
       p.current.lerp(target, isFistCharging ? 0.16 : 0.09);
@@ -617,8 +744,8 @@
     }
 
     particleSystem.geometry.attributes.position.needsUpdate = true;
-    particleSystem.geometry.attributes.color.needsUpdate = true;
-    particleSystem.geometry.attributes.size.needsUpdate = true;
+    particleSystem.geometry.attributes.aColor.needsUpdate = true;
+    particleSystem.geometry.attributes.aSize.needsUpdate = true;
 
     if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
       if (!isDraggingCake) {
