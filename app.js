@@ -27,10 +27,14 @@
 
   // 蛋糕与蜡烛状态
   const CAKE_THEME = {
-    bottom: CFG.cakeTheme?.bottom || "#FF69B4",
-    top: CFG.cakeTheme?.top || "#FFB6C1",
-    cream: CFG.cakeTheme?.cream || "#FFFFFF",
+    bottom: CFG.cakeTheme?.bottom || "#E11D74",
+    top: CFG.cakeTheme?.top || "#FB7185",
+    cream: CFG.cakeTheme?.cream || "#FFF3DB",
   };
+  let cakeRevealing = false;
+  let cakeRevealStart = 0;
+  let cakeRevealProgress = 1;
+  const CAKE_REVEAL_DURATION = 3400; // 倒计时后蛋糕从下往上旋转出现时长 (ms)
   const CANDLE_DEFS = [
     { x: -5.8, z: 2.8, h: 9.5, tipY: 2 + 9.5 + 1.5 },
     { x: 0.0, z: -3.2, h: 11.5, tipY: 2 + 11.5 + 1.5 },
@@ -249,6 +253,8 @@
         layer: null,
         candleIndex: -1,
         baseSize: 0.78,
+        normY: 0,
+        shadeFactor: 1,
         targetColor: baseCol.clone(),
         noiseOffset: Math.random() * 100,
         angle: Math.random() * Math.PI * 2,
@@ -274,7 +280,7 @@
         void main() {
           vColor = aColor;
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * uPixelRatio * (165.0 / max(1.0, -mvPosition.z)), 1.2, 16.0);
+          gl_PointSize = clamp(aSize * uPixelRatio * (185.0 / max(1.0, -mvPosition.z)), 1.6, 18.0);
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
@@ -284,13 +290,14 @@
           vec2 uv = gl_PointCoord - vec2(0.5);
           float d = length(uv);
           if (d > 0.5) discard;
-          float core = smoothstep(0.22, 0.03, d);
-          float halo = smoothstep(0.5, 0.14, d) * 0.26;
+          float core = smoothstep(0.30, 0.05, d);
+          float halo = smoothstep(0.5, 0.16, d) * 0.28;
           float crossSpark = exp(-abs(uv.x) * 18.0) * exp(-abs(uv.y) * 5.5)
                            + exp(-abs(uv.y) * 18.0) * exp(-abs(uv.x) * 5.5);
           float alpha = clamp(core + halo + crossSpark * 0.22, 0.0, 1.0);
-          vec3 finalCol = mix(vColor, vec3(1.0), core * 0.32);
-          gl_FragColor = vec4(finalCol, alpha * 0.84);
+          // 保留高饱和原色，不再混入过多纯白导致整体发淡
+          vec3 richCol = vColor * (1.06 + core * 0.24);
+          gl_FragColor = vec4(richCol, alpha * 0.88);
         }
       `,
       transparent: true,
@@ -323,11 +330,13 @@
       for (let y = 0; y < 256; y += step) {
         for (let x = 0; x < 512; x += step) {
           if (data[(y * 512 + x) * 4 + 3] > 140) {
+            const nx = x / 512;
+            const hue = (0.86 + nx * 0.24) % 1.0; // 玫红 -> 珊瑚橙金 -> 琥珀金渐变
             points.push({
               vec: new THREE.Vector3((x - 256) * scale, -(y - 128) * scale, (Math.random() - 0.5) * 0.5),
               type: "text",
-              size: 0.85,
-              color: new THREE.Color().setHSL(0.88 + Math.random() * 0.1, 0.85, 0.72),
+              size: 0.92,
+              color: new THREE.Color().setHSL(hue, 0.95, 0.62),
             });
           }
         }
@@ -374,9 +383,10 @@
         { y: -5.5, r: 11.5, h: 7.5, type: "top", cols: 40, rows: 13, drips: 14 },
       ];
       layers.forEach((l) => {
-        // 规则经纬点阵柱面，轮廓比纯随机散点清晰得多
+        // 规则经纬点阵柱面，带上下明暗层次
         for (let row = 0; row <= l.rows; row++) {
-          const hy = l.y + (row / l.rows) * l.h;
+          const tRow = row / l.rows;
+          const hy = l.y + tRow * l.h;
           const ringCols = row === 0 || row === l.rows ? l.cols * 3 : l.cols;
           for (let col = 0; col < ringCols; col++) {
             const theta = (col / ringCols) * Math.PI * 2 + (row % 2) * (Math.PI / ringCols);
@@ -384,9 +394,23 @@
               vec: new THREE.Vector3(l.r * Math.cos(theta), hy, l.r * Math.sin(theta)),
               type: "cake",
               layer: l.type,
-              size: row === 0 || row === l.rows ? 0.82 : 0.68,
+              shadeFactor: 0.72 + tRow * 0.36,
+              size: row === 0 || row === l.rows ? 0.88 : 0.74,
             });
           }
+        }
+
+        // 香槟金双股腰线丝带（打破单色调）
+        const ribbonY = l.y + l.h * 0.44;
+        for (let i = 0; i < 160; i++) {
+          const theta = (i / 160) * Math.PI * 2;
+          const offsetY = Math.sin(theta * 8) * 0.22;
+          points.push({
+            vec: new THREE.Vector3((l.r + 0.32) * Math.cos(theta), ribbonY + offsetY, (l.r + 0.32) * Math.sin(theta)),
+            type: "ribbon",
+            size: 0.95,
+            color: i % 2 === 0 ? new THREE.Color(0xfbbf24) : new THREE.Color(0xfde68a),
+          });
         }
 
         // 顶部奶油圆盘（黄金螺线均匀分布，不结块）
@@ -446,14 +470,15 @@
         }
       });
 
-      // 3. 顶层 12 颗莓果 & 珍珠皇冠
+      // 3. 顶层 12 颗多彩莓果 & 珍珠皇冠（草莓红 / 蓝莓青 / 蜜桃金 / 奶油白）
+      const crownPalette = [0xf43f5e, 0xfff1f2, 0x38bdf8, 0xfbbf24];
       for (let b = 0; b < 12; b++) {
         const theta = (b / 12) * Math.PI * 2;
         const bx = 9.4 * Math.cos(theta);
         const bz = 9.4 * Math.sin(theta);
         const by = 2.65;
         const isBerry = b % 2 === 0;
-        const berryCol = isBerry ? new THREE.Color(0xf43f5e) : pearlCol;
+        const berryCol = new THREE.Color(crownPalette[b % crownPalette.length]);
         for (let k = 0; k < 14; k++) {
           const phi = Math.acos(1 - (2 * (k + 0.5)) / 14);
           const lam = Math.PI * (1 + Math.sqrt(5)) * k;
@@ -511,6 +536,11 @@
           });
         }
       });
+
+      // 为每个蛋糕粒子计算从下往上的归一化高度 normY (0 = 托盘底, 1 = 烛火尖)
+      points.forEach((pt) => {
+        pt.normY = Math.max(0, Math.min(1, (pt.vec.y + 18.5) / 37.5));
+      });
     }
     return points;
   }
@@ -529,6 +559,7 @@
 
   function transitionTo(key) {
     const targets = shapeCache[key] || [];
+    const bgPalette = [0x38bdf8, 0xf472b6, 0xfbbf24, 0xa78bfa];
     particlesData.forEach((p, i) => {
       if (i < targets.length) {
         p.baseTarget.copy(targets[i].vec);
@@ -537,6 +568,8 @@
         p.layer = targets[i].layer || null;
         p.candleIndex = typeof targets[i].candleIndex === "number" ? targets[i].candleIndex : -1;
         p.baseSize = targets[i].size || 0.78;
+        p.normY = typeof targets[i].normY === "number" ? targets[i].normY : 0;
+        p.shadeFactor = typeof targets[i].shadeFactor === "number" ? targets[i].shadeFactor : 1;
         p.targetColor = targets[i].color ? targets[i].color.clone() : new THREE.Color(0xffffff);
         const burst = 2.4;
         p.current.add(
@@ -550,8 +583,10 @@
         p.type = "bg";
         p.layer = null;
         p.candleIndex = -1;
-        p.baseSize = 0.65;
-        p.targetColor = new THREE.Color(0x4c1d6e);
+        p.baseSize = 0.72;
+        p.normY = 0;
+        p.shadeFactor = 1;
+        p.targetColor = new THREE.Color(bgPalette[i % bgPalette.length]);
       }
     });
   }
@@ -672,14 +707,29 @@
       musicBeat = bass / (12 * 255);
     }
 
+    if (cakeRevealing) {
+      const elapsed = performance.now() - cakeRevealStart;
+      cakeRevealProgress = Math.min(1, elapsed / CAKE_REVEAL_DURATION);
+      if (cakeRevealProgress >= 1) {
+        cakeRevealing = false;
+        showWhisper("☝️ 用食指隔空划过，或直接在蛋糕顶部划动，点亮 3 支蜡烛吧！", 4800);
+      }
+    }
+
+    const bgColors = [0x38bdf8, 0xf472b6, 0xfbbf24, 0xa78bfa];
+
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const p = particlesData[i];
       const target = p.target.clone();
 
       if (p.type === "cake") {
-        if (p.layer === "bottom") p.targetColor.set(CAKE_THEME.bottom);
-        else if (p.layer === "top") p.targetColor.set(CAKE_THEME.top);
-        else if (p.layer === "cream") p.targetColor.set(CAKE_THEME.cream);
+        if (p.layer === "bottom") {
+          p.targetColor.set(CAKE_THEME.bottom).offsetHSL(-0.025 * (1 - p.shadeFactor), 0.08, (p.shadeFactor - 0.88) * 0.24);
+        } else if (p.layer === "top") {
+          p.targetColor.set(CAKE_THEME.top).offsetHSL(-0.025 * (1 - p.shadeFactor), 0.08, (p.shadeFactor - 0.88) * 0.22);
+        } else if (p.layer === "cream") {
+          p.targetColor.set(CAKE_THEME.cream);
+        }
       }
 
       if (currentState === STATE.INTRO || currentState === STATE.AWAKEN) {
@@ -688,17 +738,15 @@
         target.x = Math.cos(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
         target.z = Math.sin(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
         target.y = p.baseTarget.y * 0.45 + Math.sin(simTime * 0.7 + target.x * 0.06) * 10;
-        const hue = 0.85 + Math.sin(simTime * 0.15 + i * 0.002) * 0.1;
-        p.targetColor.setHSL(hue, 0.75, 0.64);
+        const hue = (0.85 + Math.sin(simTime * 0.15 + i * 0.002) * 0.14 + 1) % 1;
+        p.targetColor.setHSL(hue, 0.9, 0.62);
       } else if (p.type === "bg") {
         const angle = p.angle + simTime * 0.08 + p.orbitSpeed;
         const r = p.radius + Math.sin(simTime + i * 0.02) * 4 + musicBeat * 6;
         target.x = Math.cos(angle) * r;
         target.z = Math.sin(angle) * r;
         target.y = p.baseTarget.y + Math.sin(simTime + p.noiseOffset) * 2.5;
-        if (currentState === STATE.CELEBRATION) {
-          p.targetColor.setHSL(0.88 + Math.sin(simTime + i * 0.004) * 0.12, 0.82, 0.62);
-        }
+        p.targetColor.setHex(bgColors[i % bgColors.length]);
       }
 
       // 握拳聚能压缩特效
@@ -707,12 +755,38 @@
         p.targetColor.lerp(new THREE.Color(0xffd166), fistChargePower * 0.45);
       }
 
+      // 倒计时后：蛋糕从下往上螺旋生长动画
+      let revealHidden = false;
+      let revealBoost = 1;
+      if (cakeRevealing && p.type !== "bg") {
+        if (p.normY > cakeRevealProgress) {
+          revealHidden = true;
+          target.y = -20;
+        } else {
+          const distFromFront = cakeRevealProgress - p.normY;
+          if (distFromFront < 0.14) {
+            const localT = distFromFront / 0.14; // 0 -> 1
+            const swirl = (1 - localT) * 1.1;
+            const cosS = Math.cos(swirl);
+            const sinS = Math.sin(swirl);
+            const tx = target.x * (1 + (1 - localT) * 0.35);
+            const tz = target.z * (1 + (1 - localT) * 0.35);
+            target.x = tx * cosS - tz * sinS;
+            target.z = tx * sinS + tz * cosS;
+            p.targetColor.lerp(new THREE.Color(0xfde68a), (1 - localT) * 0.75);
+            revealBoost = 1 + (1 - localT) * 0.55;
+          }
+        }
+      }
+
       // 蜡烛火焰状态控制（未点燃 vs 已点燃 vs 正在吹灭）
-      if (p.type === "flame") {
+      if (revealHidden) {
+        sizes[i] = 0;
+      } else if (p.type === "flame") {
         const isLit = p.candleIndex >= 0 && litCandles[p.candleIndex];
         if (!isLit && currentState === STATE.LIGHTING) {
           sizes[i] = 0.25;
-          p.targetColor.setHex(0x4b5563);
+          p.targetColor.setHex(0x6b7280);
         } else if (currentState === STATE.CELEBRATION || currentState === STATE.SURPRISE) {
           target.y += 45;
           sizes[i] = Math.max(0, sizes[i] * 0.9);
@@ -725,29 +799,33 @@
             target.x += (Math.random() - 0.5) * lift * 0.7;
             p.targetColor.lerp(new THREE.Color(0xe5e7eb), 0.18);
           }
-          sizes[i] = Math.max(0, (1.25 + Math.sin(simTime * 5 + i) * 0.2) * (1 - blowInfluence));
+          sizes[i] = Math.max(0, (1.28 + Math.sin(simTime * 5 + i) * 0.2) * (1 - blowInfluence));
         }
       } else {
         const base = p.baseSize || 0.78;
         const twinkle = p.type === "bg" || p.type === "sprinkle" ? Math.sin(simTime * 2.5 + i) * 0.22 : 0;
-        sizes[i] = Math.max(0.35, base + twinkle + musicBeat * 0.35);
+        sizes[i] = Math.max(0.35, (base + twinkle + musicBeat * 0.35) * revealBoost);
       }
 
-      p.current.lerp(target, isFistCharging ? 0.16 : 0.09);
+      p.current.lerp(target, isFistCharging ? 0.16 : cakeRevealing ? 0.14 : 0.09);
       positions[i * 3] = p.current.x;
       positions[i * 3 + 1] = p.current.y;
       positions[i * 3 + 2] = p.current.z;
 
-      colors[i * 3] += (p.targetColor.r - colors[i * 3]) * 0.1;
-      colors[i * 3 + 1] += (p.targetColor.g - colors[i * 3 + 1]) * 0.1;
-      colors[i * 3 + 2] += (p.targetColor.b - colors[i * 3 + 2]) * 0.1;
+      colors[i * 3] += (p.targetColor.r - colors[i * 3]) * 0.12;
+      colors[i * 3 + 1] += (p.targetColor.g - colors[i * 3 + 1]) * 0.12;
+      colors[i * 3 + 2] += (p.targetColor.b - colors[i * 3 + 2]) * 0.12;
     }
 
     particleSystem.geometry.attributes.position.needsUpdate = true;
     particleSystem.geometry.attributes.aColor.needsUpdate = true;
     particleSystem.geometry.attributes.aSize.needsUpdate = true;
 
-    if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
+    if (cakeRevealing) {
+      // 从下往上螺旋升起时同步缓速旋转一圈，由快渐慢
+      const ease = 1 - Math.pow(1 - cakeRevealProgress, 3);
+      particleSystem.rotation.y = -Math.PI * 2.0 * (1 - ease);
+    } else if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
       if (!isDraggingCake) {
         rotationVelocity *= 0.94;
         particleSystem.rotation.y += rotationVelocity + autoRotateSpeed;
@@ -856,12 +934,30 @@
     ui.candleDots.forEach((d) => d.classList.remove("lit"));
 
     transitionTo("cake");
+    if (!REDUCED_MOTION) {
+      cakeRevealing = true;
+      cakeRevealStart = performance.now();
+      cakeRevealProgress = 0;
+      particlesData.forEach((p) => {
+        if (p.type !== "bg") {
+          p.current.set(p.target.x * 0.6, -21, p.target.z * 0.6);
+        }
+      });
+    } else {
+      cakeRevealing = false;
+      cakeRevealProgress = 1;
+    }
+
     ui.topBanner.classList.remove("hidden");
     ui.candleProgress.classList.remove("hidden");
     ui.stageCtaWrap.classList.remove("hidden");
     ui.stageCtaBtn.textContent = "🕯️ 一键点亮剩余蜡烛";
-    setStatus(cameraModeEnabled ? "☝️ 伸食指或划屏点蜡烛" : "☝️ 划过蛋糕点亮蜡烛", "gold");
-    showWhisper("☝️ 用食指隔空划过，或直接在蛋糕顶部划动，点亮 3 支蜡烛吧！", 4800);
+    setStatus(cameraModeEnabled ? "✨ 蛋糕正在星光中缓缓凝聚..." : "✨ 蛋糕正在凝聚...", "gold");
+    setTimeout(() => {
+      if (currentState === STATE.LIGHTING) {
+        setStatus(cameraModeEnabled ? "☝️ 伸食指或划屏点蜡烛" : "☝️ 划过蛋糕点亮蜡烛", "gold");
+      }
+    }, CAKE_REVEAL_DURATION);
   }
 
   function getCandleScreenPos(idx) {
@@ -877,7 +973,7 @@
   }
 
   function checkCandleLightingAt(screenX, screenY) {
-    if (currentState !== STATE.LIGHTING) return;
+    if (currentState !== STATE.LIGHTING || (cakeRevealing && cakeRevealProgress < 0.85)) return;
     for (let i = 0; i < CANDLE_DEFS.length; i++) {
       if (litCandles[i]) continue;
       const pos = getCandleScreenPos(i);
@@ -1472,6 +1568,8 @@
       if (currentState === STATE.AWAKEN) {
         startCountdownSequence();
       } else if (currentState === STATE.LIGHTING) {
+        cakeRevealing = false;
+        cakeRevealProgress = 1;
         CANDLE_DEFS.forEach((_, idx) => {
           if (!litCandles[idx]) lightSingleCandle(idx);
         });
@@ -1529,10 +1627,10 @@
     document.getElementById("picker-cream").addEventListener("input", (e) => (CAKE_THEME.cream = e.target.value));
 
     const presets = {
-      berry: { bottom: "#FF69B4", top: "#FFB6C1", cream: "#FFFFFF" },
-      taro: { bottom: "#9D4EDD", top: "#E0AAFF", cream: "#FFF0F6" },
-      starry: { bottom: "#3B82F6", top: "#93C5FD", cream: "#F8FAFC" },
-      caramel: { bottom: "#F59E0B", top: "#FDE68A", cream: "#FFFBEB" },
+      berry: { bottom: "#E11D74", top: "#FB7185", cream: "#FFF3DB" },
+      taro: { bottom: "#7E22CE", top: "#C084FC", cream: "#FAF5FF" },
+      starry: { bottom: "#1D4ED8", top: "#38BDF8", cream: "#EFF6FF" },
+      caramel: { bottom: "#D97706", top: "#FBBF24", cream: "#FFFBEB" },
     };
     document.querySelectorAll(".preset-dot").forEach((btn) => {
       btn.addEventListener("click", () => {

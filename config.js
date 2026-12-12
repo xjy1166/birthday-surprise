@@ -18,9 +18,9 @@ window.BIRTHDAY_CONFIG = {
 
   // 蛋糕默认配色（网页右上角也可以实时调整）
   cakeTheme: {
-    bottom: "#FF69B4",
-    top: "#FFB6C1",
-    cream: "#FFFFFF",
+    bottom: "#E11D74",
+    top: "#FB7185",
+    cream: "#FFF3DB",
   },
 
   // 背景音乐路径（留空 "" 则不自动加载外部音频）
