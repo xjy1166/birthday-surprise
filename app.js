@@ -1277,18 +1277,25 @@
     }
     const target = shapeCache[key];
     activeShape = key;
-    morphCurl = Math.min(1.2, 0.75 + impulse);
+    const isCountdownKey = key === "3" || key === "2" || key === "1" || key === "greet";
+    morphCurl = isCountdownKey ? 0.14 : Math.min(1.2, 0.75 + impulse);
 
     targetPos.set(target.positions);
     targetCol.set(target.colors);
     targetSizes.set(target.sizes);
     particleMeta = target.meta;
 
+    const kickScale = isCountdownKey ? 0.02 : impulse;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
-      velocities[i3] += (Math.random() - 0.5) * impulse;
-      velocities[i3 + 1] += (Math.random() - 0.5) * impulse;
-      velocities[i3 + 2] += (Math.random() - 0.5) * impulse;
+      if (isCountdownKey) {
+        velocities[i3] *= 0.25;
+        velocities[i3 + 1] *= 0.25;
+        velocities[i3 + 2] *= 0.25;
+      }
+      velocities[i3] += (Math.random() - 0.5) * kickScale;
+      velocities[i3 + 1] += (Math.random() - 0.5) * kickScale;
+      velocities[i3 + 2] += (Math.random() - 0.5) * kickScale;
     }
 
     const isTextShape = key === "name" || key === "greet" || key === "3" || key === "2" || key === "1";
@@ -1494,7 +1501,8 @@
 
     targetCollapse = isFistCharging ? fistChargePower : 0;
     currentCollapse += (targetCollapse - currentCollapse) * Math.min(1, safeDt * 5.0);
-    morphCurl = Math.max(0, morphCurl - safeDt * 0.85);
+    const curlDecay = currentState === STATE.COUNTDOWN ? 1.55 : 0.85;
+    morphCurl = Math.max(0, morphCurl - safeDt * curlDecay);
 
     uniforms.uCollapse.value = currentCollapse;
     uniforms.uMorphCurl.value = morphCurl;
@@ -1517,12 +1525,13 @@
       musicBeat = bass / (12 * 255);
     }
 
-    // 弹簧物理参数 & 插值
-    const stiffness = isFistCharging ? 16.0 : currentState === STATE.COUNTDOWN ? 18.0 : 13.5;
-    const damping = 0.84;
-    const colorLerp = Math.min(1, safeDt * 4.5);
+    // 弹簧物理参数 & 插值（倒计时阶段加快聚拢锁定，让数字更快完整展现并保持清晰停留）
+    const isCountdown = currentState === STATE.COUNTDOWN;
+    const stiffness = isFistCharging ? 16.0 : isCountdown ? (activeShape === "3" ? 48.0 : 34.0) : 13.5;
+    const damping = isCountdown ? 0.74 : 0.84;
+    const colorLerp = Math.min(1, safeDt * (isCountdown ? 11.0 : 4.5));
     const flameLerp = Math.min(1, safeDt * 4.5);
-    const posStep = safeDt * 2.15;
+    const posStep = safeDt * (isCountdown ? (activeShape === "3" ? 3.1 : 2.65) : 2.15);
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
@@ -1747,21 +1756,25 @@
     showWhisper(CFG.stageMessages?.awaken, 4200);
     spawnBurst(window.innerWidth / 2, window.innerHeight / 2, 34);
 
-    let step = 3;
-    transitionTo("3");
-    const timer = setInterval(() => {
-      step--;
-      if (step > 0) {
-        transitionTo(String(step));
-      } else if (step === 0) {
-        transitionTo("greet");
-        spawnBurst(window.innerWidth * 0.35, window.innerHeight * 0.4, 24);
-        spawnBurst(window.innerWidth * 0.65, window.innerHeight * 0.4, 24);
-      } else {
-        clearInterval(timer);
-        enterLightingStage();
-      }
-    }, 1050);
+    transitionTo("3", 0.02);
+    setTimeout(() => {
+      if (currentState !== STATE.COUNTDOWN) return;
+      transitionTo("2", 0.02);
+    }, 2000);
+    setTimeout(() => {
+      if (currentState !== STATE.COUNTDOWN) return;
+      transitionTo("1", 0.02);
+    }, 3550);
+    setTimeout(() => {
+      if (currentState !== STATE.COUNTDOWN) return;
+      transitionTo("greet", 0.03);
+      spawnBurst(window.innerWidth * 0.35, window.innerHeight * 0.4, 24);
+      spawnBurst(window.innerWidth * 0.65, window.innerHeight * 0.4, 24);
+    }, 5100);
+    setTimeout(() => {
+      if (currentState !== STATE.COUNTDOWN) return;
+      enterLightingStage();
+    }, 7300);
   }
 
   function enterLightingStage() {
