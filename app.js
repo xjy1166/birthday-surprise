@@ -199,14 +199,18 @@
   const BODY_PARTICLE_COUNT = PARTICLE_COUNT - FLAME_PARTICLE_COUNT;
 
   const PALETTE = {
-    gold: [0.98, 0.84, 0.55],
-    champagne: [1.0, 0.91, 0.74],
-    cream: [1.0, 0.94, 0.86],
-    pearl: [0.98, 0.96, 1.0],
-    rose: [0.97, 0.56, 0.71],
-    blush: [0.99, 0.74, 0.84],
-    lavender: [0.73, 0.66, 1.0],
-    amber: [1.0, 0.7, 0.3],
+    gold: [1.0, 0.76, 0.18],
+    champagne: [1.0, 0.88, 0.48],
+    cream: [1.0, 0.96, 0.88],
+    pearl: [0.98, 0.94, 1.0],
+    rose: [1.0, 0.34, 0.64],
+    berry: [0.98, 0.22, 0.54],
+    coral: [1.0, 0.52, 0.64],
+    blush: [1.0, 0.64, 0.8],
+    lavender: [0.68, 0.48, 1.0],
+    cyan: [0.28, 0.86, 1.0],
+    emerald: [0.24, 0.94, 0.62],
+    amber: [1.0, 0.68, 0.14],
   };
 
   const VERTEX_SHADER = `
@@ -349,9 +353,9 @@
       float glow = exp(-dist * dist * sharpness);
       float edgeFade = smoothstep(0.5, 0.22, dist);
 
-      // 通透晶莹光辉，保留高饱和金粉色彩并激活 Bloom 泛光
-      float energy = mix(0.70, 0.28, vBokeh);
-      vec3 litColor = vColor * (1.32 + glow * 0.28);
+      // 保留鲜明色彩与通透亮度，避免过暗或泛白混淆
+      float energy = mix(0.60, 0.24, vBokeh);
+      vec3 litColor = vColor * (1.22 + glow * 0.24);
 
       gl_FragColor = vec4(litColor, glow * edgeFade * vAlpha * energy);
     }
@@ -383,20 +387,30 @@
       pos[i3] = (Math.random() - 0.5) * 20;
       pos[i3 + 1] = (Math.random() - 0.5) * 20;
       pos[i3 + 2] = -2 - Math.random() * 14;
-      const warm = Math.random() < 0.42;
-      col[i3] = warm ? 0.96 : 0.82;
-      col[i3 + 1] = warm ? 0.85 : 0.84;
-      col[i3 + 2] = warm ? 0.72 : 1.0;
+      const pick = Math.random();
+      if (pick < 0.38) {
+        col[i3] = 1.0;
+        col[i3 + 1] = 0.78;
+        col[i3 + 2] = 0.32;
+      } else if (pick < 0.72) {
+        col[i3] = 0.42;
+        col[i3 + 1] = 0.82;
+        col[i3 + 2] = 1.0;
+      } else {
+        col[i3] = 0.76;
+        col[i3 + 1] = 0.58;
+        col[i3 + 2] = 1.0;
+      }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
     const mat = new THREE.PointsMaterial({
-      size: 0.125,
+      size: 0.095,
       map: glowTexture,
       vertexColors: true,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.62,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -406,7 +420,7 @@
   function initThree() {
     const container = document.getElementById("canvas-container");
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0d0818);
+    scene.background = new THREE.Color(0x06040d);
 
     camera = new THREE.PerspectiveCamera(48, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 50);
 
@@ -418,12 +432,12 @@
     renderer.setPixelRatio(dpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.34;
+    renderer.toneMappingExposure = 1.25;
     container.appendChild(renderer.domElement);
 
     updateCameraDistance();
 
-    // UnrealBloom 后处理（离线或加载失败时平滑降级为直接渲染）
+    // UnrealBloom 后处理（克制阈值避免过度泛光导致色彩混淆）
     if (
       typeof THREE.EffectComposer === "function" &&
       typeof THREE.RenderPass === "function" &&
@@ -433,9 +447,9 @@
       composer.addPass(new THREE.RenderPass(scene, camera));
       bloomPass = new THREE.UnrealBloomPass(
         new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.62,
-        0.62,
-        0.3
+        0.38,
+        0.48,
+        0.38
       );
       bloomPass.renderToScreen = true;
       composer.addPass(bloomPass);
@@ -546,7 +560,7 @@
       map: glowTexture,
       color: 0x6b3e82,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.08,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -605,10 +619,10 @@
       positions[i3 + 2] = y * 0.38 + z * 0.84;
 
       const pick = Math.random();
-      if (pick < 0.34) writeColor(colors, i, PALETTE.gold);
-      else if (pick < 0.64) writeColor(colors, i, PALETTE.rose);
-      else if (pick < 0.84) writeColor(colors, i, PALETTE.lavender);
-      else writeColor(colors, i, PALETTE.pearl);
+      if (pick < 0.32) writeColor(colors, i, PALETTE.gold);
+      else if (pick < 0.62) writeColor(colors, i, PALETTE.rose);
+      else if (pick < 0.84) writeColor(colors, i, PALETTE.cyan);
+      else writeColor(colors, i, PALETTE.lavender);
 
       sizes[i] = 0.55 + Math.random() * 1.15;
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
@@ -684,7 +698,7 @@
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = y;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, y < -1.08 ? PALETTE.gold : PALETTE.champagne);
+          writeColor(colors, i, y < -1.08 ? PALETTE.gold : PALETTE.berry);
           sizes[i] = 0.84;
           shadeFactor = 0.76 + tY * 0.32;
         } else if (mode < 0.84) {
@@ -700,11 +714,11 @@
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = -1.18 + Math.random() * 0.58;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, PALETTE.champagne, 0.06);
+          writeColor(colors, i, PALETTE.berry, 0.06);
           sizes[i] = 0.55;
         }
       } else if (r < 0.56) {
-        // 3. 第二层（中层腮红粉天鹅绒 + 体积填充）
+        // 3. 第二层（中层珊瑚桃粉天鹅绒 + 体积填充）
         layerTag = "top";
         const theta = Math.random() * Math.PI * 2;
         const mode = Math.random();
@@ -716,7 +730,7 @@
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = y;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, y > -0.14 ? PALETTE.blush : PALETTE.pearl);
+          writeColor(colors, i, y < -0.45 ? PALETTE.gold : PALETTE.coral);
           sizes[i] = 0.82;
           shadeFactor = 0.78 + tY * 0.3;
         } else if (mode < 0.84) {
@@ -725,18 +739,18 @@
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = -0.01 + (Math.random() - 0.5) * 0.02;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, PALETTE.pearl);
+          writeColor(colors, i, PALETTE.cream);
           sizes[i] = 0.72;
         } else {
           const rad = Math.sqrt(Math.random()) * 0.94;
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = -0.54 + Math.random() * 0.5;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, PALETTE.blush, 0.06);
+          writeColor(colors, i, PALETTE.coral, 0.06);
           sizes[i] = 0.54;
         }
       } else if (r < 0.71) {
-        // 4. 第三层（顶层珍珠粉玫瑰皇冠）
+        // 4. 第三层（顶层香槟鎏金皇冠）
         layerTag = "top";
         const theta = Math.random() * Math.PI * 2;
         const mode = Math.random();
@@ -746,7 +760,7 @@
           positions[i3] = Math.cos(theta) * rad;
           positions[i3 + 1] = y;
           positions[i3 + 2] = Math.sin(theta) * rad;
-          writeColor(colors, i, PALETTE.pearl);
+          writeColor(colors, i, PALETTE.champagne);
           sizes[i] = 0.82;
         } else {
           layerTag = "cream";
@@ -758,7 +772,7 @@
           sizes[i] = 0.74;
         }
       } else if (r < 0.8) {
-        // 5. 三层丝滑玫瑰金淋面滴落
+        // 5. 三层丝滑撞色淋面滴落（白巧奶油 / 鎏金 / 玫红莓果）
         const tier = i % 3;
         const theta = Math.random() * Math.PI * 2;
         const rad = tier === 0 ? 1.46 : tier === 1 ? 1.06 : 0.7;
@@ -771,11 +785,11 @@
         positions[i3] = Math.cos(theta) * rad;
         positions[i3 + 1] = y;
         positions[i3 + 2] = Math.sin(theta) * rad;
-        writeColor(colors, i, tier === 1 ? PALETTE.gold : PALETTE.rose, 0.05);
+        writeColor(colors, i, tier === 0 ? PALETTE.cream : tier === 1 ? PALETTE.gold : PALETTE.rose, 0.05);
         sizes[i] = 0.96;
         layerTag = "cream";
       } else if (r < 0.87) {
-        // 6. 裱花奶油花嘴 & 草莓马卡龙球簇
+        // 6. 裱花奶油花嘴 & 草莓/蓝莓/芒果马卡龙球簇
         const zone = i % 3;
         if (zone === 0) {
           const isLower = Math.random() < 0.58;
@@ -790,7 +804,7 @@
             y,
             Math.sin(ang) * rad,
             0.075,
-            isLower ? PALETTE.gold : PALETTE.pearl,
+            isLower ? PALETTE.gold : PALETTE.cream,
             0.95,
             "cream"
           );
@@ -802,13 +816,14 @@
           const ang = ((k + 0.5) / count) * Math.PI * 2;
           const rad = isLowerShelf ? 1.24 : 0.86;
           const y = isLowerShelf ? -0.49 : 0.07;
+          const shelfCols = [PALETTE.rose, PALETTE.cyan, PALETTE.gold, PALETTE.cream];
           sampleSphereCluster(
             i,
             Math.cos(ang) * rad,
             y,
             Math.sin(ang) * rad,
             0.09,
-            k % 2 === 0 ? PALETTE.rose : PALETTE.blush,
+            shelfCols[k % shelfCols.length],
             1.0
           );
           continue;
@@ -816,19 +831,20 @@
           const count = 10;
           const k = Math.floor(Math.random() * count);
           const ang = (k / count) * Math.PI * 2;
+          const topCols = [PALETTE.berry, PALETTE.cyan, PALETTE.gold];
           sampleSphereCluster(
             i,
             Math.cos(ang) * 0.54,
             0.52,
             Math.sin(ang) * 0.54,
             0.068,
-            k % 2 === 0 ? PALETTE.rose : PALETTE.gold,
+            topCols[k % topCols.length],
             1.02
           );
           continue;
         }
       } else if (r < 0.92) {
-        // 7. 正面丝缎蝴蝶结 + 飘带 + 顶部爱心装饰
+        // 7. 正面红粉丝缎蝴蝶结 + 飘带 + 顶部金心装饰
         const sub = Math.random();
         if (sub < 0.58) {
           const t = Math.random() * Math.PI * 2;
@@ -836,16 +852,16 @@
           positions[i3] = Math.sin(t) * scale * 1.45 + (Math.random() - 0.5) * 0.02;
           positions[i3 + 1] = -0.32 + Math.sin(t * 2) * scale * 0.62 + (Math.random() - 0.5) * 0.02;
           positions[i3 + 2] = 1.08 + Math.cos(t) * 0.04;
-          writeColor(colors, i, PALETTE.rose);
-          sizes[i] = 1.02;
+          writeColor(colors, i, PALETTE.gold);
+          sizes[i] = 1.04;
         } else if (sub < 0.84) {
           const side = Math.random() < 0.5 ? -1 : 1;
           const s = Math.random();
           positions[i3] = side * (0.04 + s * 0.26) + (Math.random() - 0.5) * 0.02;
           positions[i3 + 1] = -0.34 - s * 0.34;
           positions[i3 + 2] = 1.08 + s * 0.16;
-          writeColor(colors, i, PALETTE.blush);
-          sizes[i] = 0.95;
+          writeColor(colors, i, PALETTE.gold);
+          sizes[i] = 0.98;
         } else {
           const t = Math.random() * Math.PI * 2;
           const hx = 16 * Math.pow(Math.sin(t), 3);
@@ -854,11 +870,11 @@
           positions[i3] = (hx / 18) * 0.18 * fill;
           positions[i3 + 1] = 0.72 + (hy / 18) * 0.18 * fill;
           positions[i3 + 2] = (Math.random() - 0.5) * 0.03;
-          writeColor(colors, i, PALETTE.gold, 0.04);
+          writeColor(colors, i, PALETTE.rose, 0.04);
           sizes[i] = 1.05;
         }
       } else if (r < 0.96) {
-        // 8. 环绕蛋糕的双股金紫星光丝带
+        // 8. 环绕蛋糕的双股金蓝星光丝带
         const ribbon = i % 2;
         const t = Math.random();
         const ang = t * Math.PI * 3.2 + ribbon * Math.PI;
@@ -866,7 +882,7 @@
         positions[i3] = Math.cos(ang) * rad;
         positions[i3 + 1] = -1.35 + t * 2.55 + (Math.random() - 0.5) * 0.06;
         positions[i3 + 2] = Math.sin(ang) * rad;
-        writeColor(colors, i, ribbon === 0 ? PALETTE.gold : PALETTE.lavender, 0.08);
+        writeColor(colors, i, ribbon === 0 ? PALETTE.gold : PALETTE.cyan, 0.08);
         sizes[i] = 0.7 + Math.random() * 0.75;
       } else {
         // 9. 顶层 3 支条纹细蜡烛（对应互动点亮蜡烛索引 0/1/2）
@@ -949,10 +965,10 @@
 
         const isRim = v > 0.84 || Math.abs(u) > 0.86;
         if (isRim) {
-          writeColor(colors, i, layer < 0.35 ? PALETTE.gold : PALETTE.blush, 0.05);
+          writeColor(colors, i, PALETTE.gold, 0.05);
           sizes[i] = 1.05;
         } else {
-          writeColor(colors, i, layer < 0.25 ? PALETTE.gold : PALETTE.rose, 0.08);
+          writeColor(colors, i, layer < 0.35 ? PALETTE.berry : PALETTE.rose, 0.07);
           sizes[i] = 0.74 + Math.random() * 0.45;
         }
       } else if (i < bloomCount + stemCount) {
@@ -965,8 +981,8 @@
           positions[i3] = bend + Math.cos(ang) * rad;
           positions[i3 + 1] = 0.15 - s * 1.85;
           positions[i3 + 2] = Math.sin(ang) * rad;
-          writeColor(colors, i, PALETTE.gold, 0.05);
-          sizes[i] = 0.8;
+          writeColor(colors, i, PALETTE.emerald, 0.05);
+          sizes[i] = 0.84;
         } else {
           const side = rel < 0.79 ? 1 : -1;
           const lv = Math.random();
@@ -975,8 +991,8 @@
           positions[i3] = side * (0.08 + lv * 0.68);
           positions[i3 + 1] = baseY + lv * 0.26 - Math.pow(lv, 2) * 0.14;
           positions[i3 + 2] = lu;
-          writeColor(colors, i, PALETTE.champagne, 0.06);
-          sizes[i] = 0.78;
+          writeColor(colors, i, PALETTE.emerald, 0.06);
+          sizes[i] = 0.82;
         }
       } else {
         const theta = Math.random() * Math.PI * 2;
@@ -984,7 +1000,7 @@
         positions[i3] = Math.cos(theta) * rad;
         positions[i3 + 1] = (Math.random() - 0.5) * 2.7;
         positions[i3 + 2] = Math.sin(theta) * rad;
-        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.gold);
+        writeColor(colors, i, Math.random() < 0.5 ? PALETTE.cyan : PALETTE.gold);
         sizes[i] = 0.6 + Math.random() * 0.85;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
@@ -1046,25 +1062,25 @@
         positions[i3] = pt.x + (Math.random() - 0.5) * 0.018;
         positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.018;
         positions[i3 + 2] = (Math.random() - 0.5) * 0.1;
-        writeColor(colors, i, pt.isSub ? PALETTE.rose : PALETTE.gold, 0.06);
-        sizes[i] = pt.isSub ? 0.78 : 0.95;
+        writeColor(colors, i, pt.isSub ? PALETTE.blush : PALETTE.gold, 0.05);
+        sizes[i] = pt.isSub ? 0.94 : 0.96;
       } else if (i < wreathQuota) {
-        // 星月椭圆花环框住名字
+        // 星月椭圆花环框住名字（冰蓝与薰衣草紫交替）
         const theta = Math.random() * Math.PI * 2;
         const rx = 2.05 + (Math.random() - 0.5) * 0.14;
         const ry = 1.38 + (Math.random() - 0.5) * 0.12;
         positions[i3] = Math.cos(theta) * rx;
         positions[i3 + 1] = Math.sin(theta) * ry - 0.06;
         positions[i3 + 2] = (Math.random() - 0.5) * 0.25 - 0.15;
-        writeColor(colors, i, PALETTE.blush, 0.06);
-        sizes[i] = 0.72 + Math.random() * 0.55;
+        writeColor(colors, i, i % 2 === 0 ? PALETTE.cyan : PALETTE.lavender, 0.06);
+        sizes[i] = 0.74 + Math.random() * 0.55;
       } else {
         const theta = Math.random() * Math.PI * 2;
         const rad = 1.9 + Math.random() * 1.8;
         positions[i3] = Math.cos(theta) * rad;
         positions[i3 + 1] = (Math.random() - 0.5) * 3.1;
         positions[i3 + 2] = Math.sin(theta) * rad * 0.45 - 0.45;
-        writeColor(colors, i, Math.random() < 0.5 ? PALETTE.pearl : PALETTE.lavender);
+        writeColor(colors, i, Math.random() < 0.5 ? PALETTE.gold : PALETTE.cyan);
         sizes[i] = 0.55 + Math.random() * 0.75;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
@@ -1124,8 +1140,8 @@
         positions[i3] = pt.x + (Math.random() - 0.5) * 0.016;
         positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.016;
         positions[i3 + 2] = isSingleDigit ? (i % 2 === 0 ? 0.06 : -0.06) : (Math.random() - 0.5) * 0.08;
-        const c = pt.ny > 0.55 ? PALETTE.gold : pt.ny > 0.3 ? PALETTE.blush : PALETTE.rose;
-        writeColor(colors, i, c, 0.06);
+        const c = pt.ny > 0.56 ? PALETTE.gold : pt.ny > 0.34 ? PALETTE.rose : PALETTE.cyan;
+        writeColor(colors, i, c, 0.05);
         sizes[i] = isSingleDigit ? 1.15 : 0.96;
       } else {
         const theta = Math.random() * Math.PI * 2;
@@ -1133,7 +1149,7 @@
         positions[i3] = Math.cos(theta) * rad;
         positions[i3 + 1] = (Math.random() - 0.5) * 3.2;
         positions[i3 + 2] = Math.sin(theta) * rad * 0.45 - 0.55;
-        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.pearl);
+        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.gold);
         sizes[i] = 0.55 + Math.random() * 0.7;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
@@ -1169,9 +1185,10 @@
       positions[i3 + 2] = c[2] + radius * Math.cos(phi);
 
       const pick = Math.random();
-      if (pick < 0.45) writeColor(colors, i, PALETTE.gold);
-      else if (pick < 0.8) writeColor(colors, i, PALETTE.rose);
-      else writeColor(colors, i, PALETTE.pearl);
+      if (pick < 0.36) writeColor(colors, i, PALETTE.gold);
+      else if (pick < 0.68) writeColor(colors, i, PALETTE.rose);
+      else if (pick < 0.88) writeColor(colors, i, PALETTE.cyan);
+      else writeColor(colors, i, PALETTE.lavender);
 
       sizes[i] = 0.65 + Math.random() * 1.1;
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
