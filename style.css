@@ -246,12 +246,16 @@ button {
   text-shadow: 0 0 18px rgba(255, 105, 180, 0.75);
 }
 
-/* 阶段悄悄话胶囊（每个互动解锁一句贴心祝福） */
+/* 阶段悄悄话胶囊（置于上方，避免遮挡中央倒计时与 3D 主造型） */
 #whisper-toast {
+  position: fixed;
+  top: max(4.6rem, calc(env(safe-area-inset-top, 0px) + 4.2rem));
+  left: 50%;
+  z-index: 26;
   pointer-events: none;
-  margin: 0 auto;
+  width: max-content;
   max-width: min(92dvw, 24rem);
-  padding: 0.7rem 1.05rem;
+  padding: 0.65rem 1.05rem;
   border-radius: 1rem;
   background: rgba(25, 12, 36, 0.84);
   backdrop-filter: blur(14px);
@@ -263,13 +267,23 @@ button {
   text-align: center;
   color: #ffe4f2;
   opacity: 0;
-  transform: translateY(10px) scale(0.96);
+  transform: translate(-50%, -8px) scale(0.96);
   transition: opacity 0.35s ease, transform 0.35s ease;
 }
 
 #whisper-toast.show {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translate(-50%, 0) scale(1);
+}
+
+#top-banner:not(.hidden) ~ #ui-layer #whisper-toast {
+  top: max(9.6rem, calc(env(safe-area-inset-top, 0px) + 9rem));
+}
+
+@media (min-width: 768px) {
+  #top-banner:not(.hidden) ~ #ui-layer #whisper-toast {
+    top: max(11.4rem, calc(env(safe-area-inset-top, 0px) + 10.8rem));
+  }
 }
 
 /* 蜡烛点亮指示器 */
