@@ -982,10 +982,25 @@
     const sizes = new Float32Array(PARTICLE_COUNT);
     const meta = new Array(PARTICLE_COUNT);
 
-    const petalCount = 22;
+    // 专属低杂色高饱和色彩：避免在 OutputPass 下叠成白雾，保留丝绒花瓣与鎏金勾边层次
+    const colCoreRuby = [0.92, 0.04, 0.22];
+    const colPetalRose = [1.0, 0.14, 0.44];
+    const colPetalPink = [1.0, 0.34, 0.62];
+    const colRimGold = [1.0, 0.64, 0.1];
+    const colRimBlush = [1.0, 0.48, 0.68];
+    const colEmerald = [0.1, 0.78, 0.42];
+    const colLeafEdge = [0.34, 0.92, 0.58];
+
+    const lerpCol = (a, b, t) => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+
+    const petalCount = 30;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-    const bloomCount = Math.floor(PARTICLE_COUNT * 0.78);
-    const stemCount = Math.floor(PARTICLE_COUNT * 0.12);
+    const bloomCount = Math.floor(PARTICLE_COUNT * 0.76);
+    const stemCount = Math.floor(PARTICLE_COUNT * 0.16);
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
@@ -994,61 +1009,103 @@
         const layer = pIdx / (petalCount - 1);
         const baseAngle = pIdx * goldenAngle;
 
-        const u = Math.random() * 2 - 1;
-        const v = Math.pow(Math.random(), 0.75);
+        // 42% 粒子集中勾勒每片花瓣的卷曲金粉边缘，让花瓣轮廓立体分明
+        const isEdgeDraw = (i % 12) < 5;
+        let u;
+        let v;
+        if (isEdgeDraw) {
+          if (Math.random() < 0.62) {
+            u = Math.random() * 2 - 1;
+            v = 0.87 + Math.random() * 0.13;
+          } else {
+            u = (Math.random() < 0.5 ? -1 : 1) * (0.85 + Math.random() * 0.15);
+            v = 0.18 + Math.random() * 0.82;
+          }
+        } else {
+          u = Math.random() * 2 - 1;
+          v = Math.pow(Math.random(), 0.78);
+        }
 
-        const halfSpan = (0.36 + layer * 0.42) * Math.sin(v * Math.PI * 0.92);
+        const halfSpan = (0.42 + layer * 0.48) * Math.pow(Math.sin(v * Math.PI * 0.88), 0.72);
         const localTheta = baseAngle + u * halfSpan;
 
-        const openRadius = (0.14 + layer * 1.18) * (0.28 + 0.72 * v);
-        const curlOut = layer > 0.45 ? Math.pow(v, 2.2) * (layer - 0.45) * 0.55 : 0;
-        const r = openRadius + curlOut * 0.35;
+        const openRadius = (0.1 + Math.pow(layer, 0.88) * 1.04) * (0.2 + 0.8 * Math.pow(v, 0.85));
+        const curlOut = layer > 0.25 ? Math.pow(v, 2.35) * (layer - 0.25) * 0.48 : 0;
+        const r = openRadius + curlOut * 0.34;
 
-        const cupY = 0.78 - layer * 0.52 + Math.pow(v, 1.15) * (0.68 - layer * 0.28) - curlOut * 0.38;
+        // 顶部控制在 y ≈ +1.05 以下，留出上方标题区且花苞呈优雅酒杯状
+        const cupY = 0.34 - layer * 0.42 + Math.pow(v, 0.92) * (0.68 - layer * 0.18) - curlOut * 0.42;
 
-        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.015;
-        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.015;
-        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.015;
+        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.01;
+        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.01;
+        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.01;
 
-        const isRim = v > 0.84 || Math.abs(u) > 0.86;
+        const isRim = v > 0.86 || Math.abs(u) > 0.84;
         if (isRim) {
-          writeColor(colors, i, layer < 0.35 ? PALETTE.gold : PALETTE.blush, 0.05);
-          sizes[i] = 1.05;
+          const rimC = lerpCol(colRimGold, colRimBlush, Math.max(0, (layer - 0.25) * 0.85));
+          writeColor(colors, i, rimC, 0.04);
+          sizes[i] = 0.84;
         } else {
-          writeColor(colors, i, layer < 0.25 ? PALETTE.gold : PALETTE.rose, 0.08);
-          sizes[i] = 0.74 + Math.random() * 0.45;
+          const bodyC =
+            layer < 0.32
+              ? lerpCol(colCoreRuby, colPetalRose, layer / 0.32)
+              : lerpCol(colPetalRose, colPetalPink, (layer - 0.32) / 0.68);
+          writeColor(colors, i, bodyC, 0.05);
+          sizes[i] = 0.54 + Math.random() * 0.28;
         }
       } else if (i < bloomCount + stemCount) {
         const rel = (i - bloomCount) / stemCount;
-        if (rel < 0.58) {
-          const s = Math.random();
-          const bend = Math.sin(s * Math.PI) * 0.14;
-          const rad = Math.random() * 0.032;
-          const ang = Math.random() * Math.PI * 2;
-          positions[i3] = bend + Math.cos(ang) * rad;
-          positions[i3 + 1] = 0.15 - s * 1.85;
+        if (rel < 0.22) {
+          // 5 片星形翠绿花萼托住花托
+          const sIdx = i % 5;
+          const baseAng = (sIdx / 5) * Math.PI * 2 + 0.3;
+          const sv = Math.random();
+          const su = (Math.random() * 2 - 1) * (1 - sv) * 0.22;
+          const rad = 0.14 + sv * 0.56;
+          const ang = baseAng + su;
+          positions[i3] = Math.cos(ang) * rad;
+          positions[i3 + 1] = -0.1 - Math.sin(sv * Math.PI * 0.85) * 0.14 - sv * 0.12;
           positions[i3 + 2] = Math.sin(ang) * rad;
-          writeColor(colors, i, PALETTE.gold, 0.05);
-          sizes[i] = 0.8;
+          writeColor(colors, i, sv > 0.72 ? colLeafEdge : colEmerald, 0.04);
+          sizes[i] = 0.72;
+        } else if (rel < 0.62) {
+          // 优雅 S 形弯曲花茎 + 少量小刺点缀
+          const s = Math.random();
+          const bendX = Math.sin(s * Math.PI * 1.15) * 0.14;
+          const bendZ = Math.cos(s * Math.PI * 0.9) * 0.05 - 0.03;
+          const rad = Math.random() * 0.036;
+          const ang = Math.random() * Math.PI * 2;
+          positions[i3] = bendX + Math.cos(ang) * rad;
+          positions[i3 + 1] = -0.14 - s * 1.54;
+          positions[i3 + 2] = bendZ + Math.sin(ang) * rad;
+          writeColor(colors, i, colEmerald, 0.04);
+          sizes[i] = 0.76;
         } else {
-          const side = rel < 0.79 ? 1 : -1;
+          // 两侧对称锯齿感双叶（叶脉 + 叶缘提亮）
+          const side = rel < 0.81 ? 1 : -1;
           const lv = Math.random();
-          const lu = (Math.random() * 2 - 1) * Math.sin(lv * Math.PI) * 0.26;
-          const baseY = side > 0 ? -0.58 : -0.95;
-          positions[i3] = side * (0.08 + lv * 0.68);
-          positions[i3 + 1] = baseY + lv * 0.26 - Math.pow(lv, 2) * 0.14;
-          positions[i3 + 2] = lu;
-          writeColor(colors, i, PALETTE.champagne, 0.06);
-          sizes[i] = 0.78;
+          const span = Math.sin(Math.pow(lv, 0.75) * Math.PI) * 0.24;
+          const isEdgeOrVein = (i % 6) === 0;
+          const lu = isEdgeOrVein
+            ? (Math.random() < 0.45 ? 0 : (Math.random() < 0.5 ? -1 : 1) * span)
+            : (Math.random() * 2 - 1) * span;
+          const stemY = side > 0 ? -0.66 : -1.04;
+          const stemBend = Math.sin(((0.14 - stemY) / 1.54) * Math.PI * 1.15) * 0.14;
+          positions[i3] = stemBend + side * (0.04 + lv * 0.66);
+          positions[i3 + 1] = stemY + lv * 0.28 - Math.pow(lv, 2.1) * 0.16;
+          positions[i3 + 2] = lu + side * lv * 0.12;
+          writeColor(colors, i, isEdgeOrVein ? colLeafEdge : colEmerald, 0.04);
+          sizes[i] = isEdgeOrVein ? 0.76 : 0.64;
         }
       } else {
+        // 稀疏温柔的星尘光环（点缀而不抢花朵轮廓）
         const theta = Math.random() * Math.PI * 2;
-        const rad = 1.48 + Math.random() * 1.35;
+        const rad = 1.52 + Math.random() * 1.18;
         positions[i3] = Math.cos(theta) * rad;
-        positions[i3 + 1] = (Math.random() - 0.5) * 2.7;
+        positions[i3 + 1] = -0.25 + (Math.random() - 0.5) * 2.5;
         positions[i3 + 2] = Math.sin(theta) * rad;
-        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.gold);
-        sizes[i] = 0.6 + Math.random() * 0.85;
+        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : colRimGold, 0.05);
+        sizes[i] = 0.48 + Math.random() * 0.52;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
     }
@@ -1347,6 +1404,10 @@
     autoRotateSpeed = isTextShape ? 0.0 : 0.16;
     if (isTextShape) {
       targetRotY = 0;
+      targetRotX = 0;
+    } else if (key === "rose") {
+      targetRotX = 0.24;
+    } else {
       targetRotX = 0;
     }
     if (particleSystem?.material?.uniforms?.uIsCakeShape) {
