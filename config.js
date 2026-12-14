@@ -4,10 +4,10 @@
  */
 window.BIRTHDAY_CONFIG = {
   // 寿星昵称（会出现在开场、粒子文字彩蛋与贺卡落款）
-  friendName: "小星",
+  friendName: "辛梅",
 
   // 你的落款名字
-  senderName: "你的好朋友",
+  senderName: "小金鱼",
 
   // 顶部与开场标题
   heroTitle: "Happy Birthday",
@@ -31,7 +31,7 @@ window.BIRTHDAY_CONFIG = {
     awaken: "✨ 宇宙的所有星光，今天都偏心照向你。",
     candleLit1: "🕯️ 第一束光：愿你永远自由热烈，眼里有光。",
     candleLit2: "🕯️ 第二束光：愿生活所有小麻烦，都绕着你走。",
-    candleLit3: "🕯️ 第三束光：愿我们的友情，岁岁年年都像今天这么热闹！",
+    candleLit3: "🕯️ 第三束光：愿我们的感情，岁岁年年直到永远！",
     wishGranted: "🎉 愿望已签收！接下来，拆开你的专属小惊喜吧~",
   },
 

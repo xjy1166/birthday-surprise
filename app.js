@@ -1172,6 +1172,7 @@
             sampled.push({
               x: ((x - canvas.width / 2) / canvas.width) * spanX,
               y: -((y - canvas.height / 2) / canvas.height) * spanY,
+              nx: x / canvas.width,
               ny: 1 - y / canvas.height,
             });
           }
@@ -1179,25 +1180,69 @@
       }
     }
 
-    const textQuota = Math.floor(PARTICLE_COUNT * 0.84);
+    // 倒计时与祝福语专属绚丽渐变（低杂色通道防止叠色洗白）
+    const lerpRgb = (a, b, t) => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+    const gradByStep = {
+      "3": [
+        [1.0, 0.2, 0.04],
+        [1.0, 0.72, 0.05],
+      ],
+      "2": [
+        [1.0, 0.05, 0.36],
+        [0.72, 0.14, 1.0],
+      ],
+      "1": [
+        [0.05, 0.56, 1.0],
+        [0.36, 0.18, 1.0],
+      ],
+    };
+    const rainbowStops = [
+      [1.0, 0.68, 0.05], // 暖金
+      [1.0, 0.12, 0.42], // 玫红
+      [0.64, 0.14, 1.0], // 紫罗兰
+      [0.06, 0.68, 1.0], // 冰蓝
+    ];
+    const outerConfetti = [
+      [1.0, 0.68, 0.06],
+      [1.0, 0.14, 0.46],
+      [0.1, 0.68, 1.0],
+      [0.64, 0.18, 1.0],
+    ];
+
+    const textQuota = Math.floor(PARTICLE_COUNT * (isSingleDigit ? 0.58 : 0.7));
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
       if (sampled.length > 0 && i < textQuota) {
         const pt = sampled[i % sampled.length];
-        positions[i3] = pt.x + (Math.random() - 0.5) * 0.016;
-        positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.016;
-        positions[i3 + 2] = isSingleDigit ? (i % 2 === 0 ? 0.06 : -0.06) : (Math.random() - 0.5) * 0.08;
-        const c = pt.ny > 0.55 ? PALETTE.gold : pt.ny > 0.3 ? PALETTE.blush : PALETTE.rose;
-        writeColor(colors, i, c, 0.06);
-        sizes[i] = isSingleDigit ? 1.15 : 0.96;
+        positions[i3] = pt.x + (Math.random() - 0.5) * 0.018;
+        positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.018;
+        positions[i3 + 2] = isSingleDigit ? (i % 2 === 0 ? 0.05 : -0.05) : (Math.random() - 0.5) * 0.07;
+
+        let c;
+        if (isSingleDigit && gradByStep[text]) {
+          const pair = gradByStep[text];
+          c = lerpRgb(pair[0], pair[1], Math.min(1, Math.max(0, pt.ny * 1.25 - 0.1)));
+        } else {
+          // 多字（如“生日快乐”）按横向彩虹极光渐变 + 上下明暗微调
+          const tSpan = Math.min(0.999, Math.max(0, (pt.nx - 0.12) / 0.76)) * (rainbowStops.length - 1);
+          const seg = Math.floor(tSpan);
+          const frac = tSpan - seg;
+          c = lerpRgb(rainbowStops[seg], rainbowStops[seg + 1], frac);
+        }
+        writeColor(colors, i, c, 0.04);
+        sizes[i] = isSingleDigit ? 0.84 : 0.78;
       } else {
         const theta = Math.random() * Math.PI * 2;
-        const rad = 1.7 + Math.random() * 2.1;
+        const rad = 1.55 + Math.random() * 2.25;
         positions[i3] = Math.cos(theta) * rad;
-        positions[i3 + 1] = (Math.random() - 0.5) * 3.2;
+        positions[i3 + 1] = (Math.random() - 0.5) * 3.3;
         positions[i3 + 2] = Math.sin(theta) * rad * 0.45 - 0.55;
-        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.pearl);
-        sizes[i] = 0.55 + Math.random() * 0.7;
+        writeColor(colors, i, outerConfetti[i % outerConfetti.length], 0.06);
+        sizes[i] = 0.6 + Math.random() * 0.78;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
     }
