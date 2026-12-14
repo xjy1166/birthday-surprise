@@ -20,10 +20,31 @@
 
   let currentState = STATE.INTRO;
   let cameraModeEnabled = false;
-  let particlesData = [];
+  let activeShape = "galaxy";
   let shapeCache = {};
-  let scene, camera, renderer, particleSystem;
+  let scene, camera, renderer, composer, bloomPass, particleSystem, bgPoints, glowTexture;
+  let trailPositions, trailGeometry, trailMaterial;
+  const TRAIL_COUNT = 26;
+  const burstPool = [];
+  const MAX_BURST_POINTS = 720;
+  let burstPositions, burstColors, burstGeometry;
+
   let simTime = 0;
+  let lastFrameTime = performance.now();
+
+  // 粒子物理状态缓冲区
+  let currentPos, currentCol, currentSizes, currentFlameLit, velocities;
+  let targetPos, targetCol, targetSizes, particleMeta;
+  let morphCurl = 0;
+  let targetCollapse = 0;
+  let currentCollapse = 0;
+
+  // 指针/手势能量场
+  const pointerNDC = new THREE.Vector2(0, 0);
+  const pointerWorld = new THREE.Vector3(0, 0, 0);
+  let pointerActive = 0;
+  let targetPointerActive = 0;
+  let attractMode = 1;
 
   // 蛋糕与蜡烛状态
   const CAKE_THEME = {
@@ -31,14 +52,15 @@
     top: CFG.cakeTheme?.top || "#FB7185",
     cream: CFG.cakeTheme?.cream || "#FFF3DB",
   };
+  let cakeThemeOverridden = false;
   let cakeRevealing = false;
   let cakeRevealStart = 0;
   let cakeRevealProgress = 1;
   const CAKE_REVEAL_DURATION = 3400; // 倒计时后蛋糕从下往上旋转出现时长 (ms)
   const CANDLE_DEFS = [
-    { x: -5.8, z: 2.8, h: 9.5, tipY: 2 + 9.5 + 1.5 },
-    { x: 0.0, z: -3.2, h: 11.5, tipY: 2 + 11.5 + 1.5 },
-    { x: 5.8, z: 2.8, h: 9.5, tipY: 2 + 9.5 + 1.5 },
+    { x: -0.32, z: 0.14, h: 0.58, tipY: 1.24 },
+    { x: 0.0, z: -0.26, h: 0.64, tipY: 1.30 },
+    { x: 0.32, z: 0.14, h: 0.58, tipY: 1.24 },
   ];
   let litCandles = [false, false, false];
   let candleLitOrder = 0;
@@ -51,15 +73,18 @@
   let fistChargePower = 0;
   let lastFistTime = 0;
   let peakFistCharge = 0;
-  let sandboxShapeIdx = 2; // 0: name, 1: greet, 2: cake
+  let sandboxShapeIdx = 3; // 0: name, 1: rose, 2: greet, 3: cake
   let touchHoldTimer = null;
 
   // 旋转与拖拽
+  let targetRotY = 0;
+  let targetRotX = 0;
   let rotationVelocity = 0;
-  let autoRotateSpeed = 0.004;
+  let autoRotateSpeed = 0.14;
   let isDraggingCake = false;
   let dragMoved = false;
   let prevPointerX = 0;
+  let prevPointerY = 0;
 
   // 手势状态
   let lastHandX = 0.5;
@@ -118,6 +143,7 @@
     sandboxActions: document.getElementById("sandbox-actions"),
     fxFireworkBtn: document.getElementById("fx-firework-btn"),
     fxMorphBtn: document.getElementById("fx-morph-btn"),
+    fxRoseBtn: document.getElementById("fx-rose-btn"),
     fxCakeBtn: document.getElementById("fx-cake-btn"),
     floatingGiftBtn: document.getElementById("floating-gift-btn"),
     settingsToggle: document.getElementById("settings-toggle"),
@@ -176,46 +202,306 @@
     }
   }
 
-  // --- 3D Three.js 场景 ---
-  const PARTICLE_COUNT = IS_MOBILE ? 7200 : 11500;
+  // --- 3D Three.js 粒子舞台（Bokeh 景深 + Curl Noise + UnrealBloom）---
+  const PARTICLE_COUNT = IS_MOBILE ? 22000 : 38000;
+  const FLAME_PARTICLE_COUNT = IS_MOBILE ? 520 : 900;
+  const BODY_PARTICLE_COUNT = PARTICLE_COUNT - FLAME_PARTICLE_COUNT;
+
+  const PALETTE = {
+    gold: [0.98, 0.84, 0.55],
+    champagne: [1.0, 0.91, 0.74],
+    cream: [1.0, 0.94, 0.86],
+    pearl: [0.98, 0.96, 1.0],
+    rose: [0.97, 0.56, 0.71],
+    blush: [0.99, 0.74, 0.84],
+    lavender: [0.73, 0.66, 1.0],
+    amber: [1.0, 0.7, 0.3],
+  };
+
+  const VERTEX_SHADER = `
+    attribute float aSize;
+    attribute float aSeed;
+    attribute float aIsFlame;
+    attribute float aFlameLit;
+
+    uniform float uTime;
+    uniform float uPixelRatio;
+    uniform float uIsCakeShape;
+    uniform float uCollapse;
+    uniform float uMorphCurl;
+    uniform float uFocalDist;
+    uniform float uPointerActive;
+    uniform float uAttractMode;
+    uniform vec3 uPointer;
+
+    varying vec3 vColor;
+    varying float vAlpha;
+    varying float vBokeh;
+
+    // 3D Simplex Noise + Curl Noise 丝绸流场
+    vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+    vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+    float snoise(vec3 v) {
+      const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+      const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+      vec3 i  = floor(v + dot(v, C.yyy));
+      vec3 x0 = v - i + dot(i, C.xxx);
+      vec3 g = step(x0.yzx, x0.xyz);
+      vec3 l = 1.0 - g;
+      vec3 i1 = min(g.xyz, l.zxy);
+      vec3 i2 = max(g.xyz, l.zxy);
+      vec3 x1 = x0 - i1 + C.xxx;
+      vec3 x2 = x0 - i2 + C.yyy;
+      vec3 x3 = x0 - D.yyy;
+      i = mod(i, 289.0);
+      vec4 p = permute(permute(permute(
+                i.z + vec4(0.0, i1.z, i2.z, 1.0))
+              + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+              + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+      float n_ = 1.0 / 7.0;
+      vec3 ns = n_ * D.wyz - D.xzx;
+      vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+      vec4 x_ = floor(j * ns.z);
+      vec4 y_ = floor(j - 7.0 * x_);
+      vec4 x = x_ * ns.x + ns.yyyy;
+      vec4 y = y_ * ns.x + ns.yyyy;
+      vec4 h = 1.0 - abs(x) - abs(y);
+      vec4 b0 = vec4(x.xy, y.xy);
+      vec4 b1 = vec4(x.zw, y.zw);
+      vec4 s0 = floor(b0) * 2.0 + 1.0;
+      vec4 s1 = floor(b1) * 2.0 + 1.0;
+      vec4 sh = -step(h, vec4(0.0));
+      vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+      vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+      vec3 p0 = vec3(a0.xy, h.x);
+      vec3 p1 = vec3(a0.zw, h.y);
+      vec3 p2 = vec3(a1.xy, h.z);
+      vec3 p3 = vec3(a1.zw, h.w);
+      vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+      p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;
+      vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+      m = m * m;
+      return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+    }
+
+    vec3 curlField(vec3 p) {
+      float e = 0.12;
+      float nx1 = snoise(p + vec3(0.0, e, 0.0));
+      float nx2 = snoise(p - vec3(0.0, e, 0.0));
+      float ny1 = snoise(p + vec3(0.0, 0.0, e));
+      float ny2 = snoise(p - vec3(0.0, 0.0, e));
+      float nz1 = snoise(p + vec3(e, 0.0, 0.0));
+      float nz2 = snoise(p - vec3(e, 0.0, 0.0));
+      float x = (ny1 - ny2) - (nz1 - nz2);
+      float y = (nz1 - nz2) - (nx1 - nx2);
+      float z = (nx1 - nx2) - (ny1 - ny2);
+      return normalize(vec3(x, y, z) + vec3(0.0001));
+    }
+
+    void main() {
+      vColor = color;
+      vec3 pos = position;
+      float activeFlame = aIsFlame * uIsCakeShape;
+
+      // 3D Curl Noise 丝绸流场扰动
+      vec3 flowSample = pos * 0.72 + vec3(uTime * 0.14, uTime * 0.09, -uTime * 0.11);
+      vec3 curl = curlField(flowSample);
+      float curlAmp = 0.026 + uMorphCurl * 0.42;
+      if (activeFlame < 0.5) {
+        pos += curl * curlAmp;
+      }
+
+      // 握拳聚能向心收缩
+      pos *= mix(1.0, 0.75, uCollapse);
+
+      // 蜡烛火焰摇曳与点亮控制
+      if (activeFlame > 0.5) {
+        float flicker = sin(uTime * 10.5 + aSeed * 20.0) * 0.022;
+        pos.x += flicker * aFlameLit;
+        pos.y += (sin(uTime * 7.2 + aSeed * 15.0) * 0.04 + 0.03) * aFlameLit;
+        vAlpha = mix(0.08, 1.0, aFlameLit);
+      } else {
+        float twinkle = 0.74 + 0.26 * sin(uTime * 2.1 + aSeed * 31.4);
+        vAlpha = twinkle;
+      }
+
+      // 手势 / 触屏指针漩涡交互场
+      if (uPointerActive > 0.01) {
+        vec3 delta = pos - uPointer;
+        float d = length(delta);
+        float radius = 1.65;
+        if (d < radius && d > 0.001) {
+          float strength = (1.0 - d / radius) * uPointerActive;
+          vec3 dir = normalize(delta);
+          vec3 swirl = cross(dir, vec3(0.0, 0.0, 1.0));
+          pos += dir * (-uAttractMode * strength * 0.42) + swirl * strength * 0.24;
+          pos.z += strength * 0.18;
+        }
+      }
+
+      vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+      gl_Position = projectionMatrix * mvPosition;
+
+      // 电影感景深 Bokeh 散景因子
+      float depthDist = abs(-mvPosition.z - uFocalDist);
+      float bokeh = smoothstep(0.55, 2.8, depthDist);
+      vBokeh = bokeh;
+
+      if (aSize <= 0.01) {
+        gl_PointSize = 0.0;
+        vAlpha = 0.0;
+      } else {
+        float sizeBoost = activeFlame > 0.5 ? mix(0.35, 1.55, aFlameLit) : (1.0 + bokeh * 1.45);
+        float rawSize = aSize * sizeBoost * uPixelRatio * (12.8 / max(1.4, -mvPosition.z));
+        gl_PointSize = clamp(rawSize, 1.5, 24.0);
+      }
+    }
+  `;
+
+  const FRAGMENT_SHADER = `
+    varying vec3 vColor;
+    varying float vAlpha;
+    varying float vBokeh;
+
+    void main() {
+      if (vAlpha <= 0.002) discard;
+      vec2 uv = gl_PointCoord - vec2(0.5);
+      float dist = length(uv);
+      if (dist > 0.5) discard;
+
+      // 焦内锐利星点，焦外柔和散景光斑
+      float sharpness = mix(20.0, 5.2, vBokeh);
+      float glow = exp(-dist * dist * sharpness);
+      float edgeFade = smoothstep(0.5, 0.22, dist);
+
+      // 通透晶莹光辉，保留高饱和金粉色彩并激活 Bloom 泛光
+      float energy = mix(0.70, 0.28, vBokeh);
+      vec3 litColor = vColor * (1.32 + glow * 0.28);
+
+      gl_FragColor = vec4(litColor, glow * edgeFade * vAlpha * energy);
+    }
+  `;
+
+  function createGlowTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(0.28, "rgba(255,255,255,0.65)");
+    grad.addColorStop(0.65, "rgba(255,255,255,0.14)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function createBackgroundStarfield() {
+    const count = IS_MOBILE ? 800 : 1300;
+    const pos = new Float32Array(count * 3);
+    const col = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      pos[i3] = (Math.random() - 0.5) * 20;
+      pos[i3 + 1] = (Math.random() - 0.5) * 20;
+      pos[i3 + 2] = -2 - Math.random() * 14;
+      const warm = Math.random() < 0.42;
+      col[i3] = warm ? 0.96 : 0.82;
+      col[i3 + 1] = warm ? 0.85 : 0.84;
+      col[i3 + 2] = warm ? 0.72 : 1.0;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.PointsMaterial({
+      size: 0.125,
+      map: glowTexture,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    return new THREE.Points(geo, mat);
+  }
 
   function initThree() {
     const container = document.getElementById("canvas-container");
     scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x05020a, 0.0018);
+    scene.background = new THREE.Color(0x0d0818);
 
-    camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 1000);
-    updateCameraDistance();
+    camera = new THREE.PerspectiveCamera(48, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 50);
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
+      antialias: false,
       powerPreference: "high-performance",
     });
+    renderer.setPixelRatio(dpr);
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.34;
     container.appendChild(renderer.domElement);
+
+    updateCameraDistance();
+
+    // UnrealBloom 后处理（离线或加载失败时平滑降级为直接渲染）
+    if (
+      typeof THREE.EffectComposer === "function" &&
+      typeof THREE.RenderPass === "function" &&
+      typeof THREE.UnrealBloomPass === "function"
+    ) {
+      composer = new THREE.EffectComposer(renderer);
+      composer.addPass(new THREE.RenderPass(scene, camera));
+      bloomPass = new THREE.UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        0.62,
+        0.62,
+        0.3
+      );
+      bloomPass.renderToScreen = true;
+      composer.addPass(bloomPass);
+    }
+
+    glowTexture = createGlowTexture();
 
     resizeFxCanvas();
     createParticles();
     preloadShapes();
 
     window.addEventListener("resize", () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      updateCameraDistance();
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      const w = window.innerWidth;
+      const h = Math.max(1, window.innerHeight);
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+      camera.aspect = w / h;
+      renderer.setPixelRatio(nextDpr);
+      renderer.setSize(w, h);
+      if (composer) composer.setSize(w, h);
+      if (bloomPass) bloomPass.setSize(w, h);
       if (particleSystem?.material?.uniforms?.uPixelRatio) {
-        particleSystem.material.uniforms.uPixelRatio.value = Math.min(window.devicePixelRatio || 1, 2.5);
+        particleSystem.material.uniforms.uPixelRatio.value = nextDpr;
       }
+      updateCameraDistance();
       resizeFxCanvas();
     });
   }
 
   function updateCameraDistance() {
-    const aspect = window.innerWidth / window.innerHeight;
-    // 手机竖屏拉远相机，确保完整容纳 3D 蛋糕和文字
-    camera.position.z = aspect < 0.72 ? 68 : aspect < 1.0 ? 58 : 48;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const isPortrait = aspect < 0.78;
+    camera.aspect = aspect;
+    camera.position.z = isPortrait ? 7.05 : 4.85;
+    if (particleSystem) {
+      particleSystem.position.y = isPortrait ? 0.36 : 0.18;
+    }
+    if (particleSystem?.material?.uniforms?.uFocalDist) {
+      particleSystem.material.uniforms.uFocalDist.value = camera.position.z;
+    }
+    camera.updateProjectionMatrix();
   }
 
   function resizeFxCanvas() {
@@ -226,383 +512,862 @@
   }
 
   function createParticles() {
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(PARTICLE_COUNT * 3);
-    const colors = new Float32Array(PARTICLE_COUNT * 3);
-    const sizes = new Float32Array(PARTICLE_COUNT);
-    particlesData = [];
-    const baseCol = new THREE.Color(0xff69b4);
+    const initial = buildGalaxyShape();
+    shapeCache["galaxy"] = initial;
 
+    currentPos = new Float32Array(initial.positions);
+    currentCol = new Float32Array(initial.colors);
+    currentSizes = new Float32Array(initial.sizes);
+    currentFlameLit = new Float32Array(PARTICLE_COUNT);
+    velocities = new Float32Array(PARTICLE_COUNT * 3);
+
+    targetPos = new Float32Array(initial.positions);
+    targetCol = new Float32Array(initial.colors);
+    targetSizes = new Float32Array(initial.sizes);
+    particleMeta = initial.meta;
+
+    const seeds = new Float32Array(PARTICLE_COUNT);
+    const isFlame = new Float32Array(PARTICLE_COUNT);
     for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const x = (Math.random() - 0.5) * 260;
-      const y = (Math.random() - 0.5) * 260;
-      const z = (Math.random() - 0.5) * 180;
-      positions[i * 3] = x;
-      positions[i * 3 + 1] = y;
-      positions[i * 3 + 2] = z;
-      colors[i * 3] = baseCol.r;
-      colors[i * 3 + 1] = baseCol.g;
-      colors[i * 3 + 2] = baseCol.b;
-      sizes[i] = 0.8;
-
-      particlesData.push({
-        current: new THREE.Vector3(x, y, z),
-        target: new THREE.Vector3(x, y, z),
-        baseTarget: new THREE.Vector3(x, y, z),
-        type: "bg",
-        layer: null,
-        candleIndex: -1,
-        baseSize: 0.78,
-        normY: 0,
-        shadeFactor: 1,
-        targetColor: baseCol.clone(),
-        noiseOffset: Math.random() * 100,
-        angle: Math.random() * Math.PI * 2,
-        radius: 18 + Math.random() * 40,
-        orbitSpeed: (Math.random() - 0.5) * 0.016,
-      });
+      seeds[i] = Math.random();
+      isFlame[i] = i >= BODY_PARTICLE_COUNT ? 1.0 : 0.0;
     }
 
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
-    geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(currentPos, 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(currentCol, 3));
+    geometry.setAttribute("aSize", new THREE.BufferAttribute(currentSizes, 1));
+    geometry.setAttribute("aSeed", new THREE.BufferAttribute(seeds, 1));
+    geometry.setAttribute("aIsFlame", new THREE.BufferAttribute(isFlame, 1));
+    geometry.setAttribute("aFlameLit", new THREE.BufferAttribute(currentFlameLit, 1));
 
-    // 高清自定义着色器：锐利核心 + 微量星芒，彻底消除模糊一团
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const material = new THREE.ShaderMaterial({
-      uniforms: {
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2.5) },
-      },
-      vertexShader: `
-        attribute float aSize;
-        attribute vec3 aColor;
-        varying vec3 vColor;
-        uniform float uPixelRatio;
-        void main() {
-          vColor = aColor;
-          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp(aSize * uPixelRatio * (185.0 / max(1.0, -mvPosition.z)), 1.6, 18.0);
-          gl_Position = projectionMatrix * mvPosition;
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vColor;
-        void main() {
-          vec2 uv = gl_PointCoord - vec2(0.5);
-          float d = length(uv);
-          if (d > 0.5) discard;
-          float core = smoothstep(0.30, 0.05, d);
-          float halo = smoothstep(0.5, 0.16, d) * 0.28;
-          float crossSpark = exp(-abs(uv.x) * 18.0) * exp(-abs(uv.y) * 5.5)
-                           + exp(-abs(uv.y) * 18.0) * exp(-abs(uv.x) * 5.5);
-          float alpha = clamp(core + halo + crossSpark * 0.22, 0.0, 1.0);
-          // 保留高饱和原色，不再混入过多纯白导致整体发淡
-          vec3 richCol = vColor * (1.06 + core * 0.24);
-          gl_FragColor = vec4(richCol, alpha * 0.88);
-        }
-      `,
+      vertexShader: VERTEX_SHADER,
+      fragmentShader: FRAGMENT_SHADER,
+      vertexColors: true,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: dpr },
+        uIsCakeShape: { value: 0 },
+        uCollapse: { value: 0 },
+        uMorphCurl: { value: 0 },
+        uFocalDist: { value: camera.position.z },
+        uPointerActive: { value: 0 },
+        uAttractMode: { value: 1 },
+        uPointer: { value: new THREE.Vector3() },
+      },
     });
 
     particleSystem = new THREE.Points(geometry, material);
+    const isPortrait = window.innerWidth / Math.max(1, window.innerHeight) < 0.78;
+    particleSystem.position.y = isPortrait ? 0.36 : 0.18;
     scene.add(particleSystem);
+
+    bgPoints = createBackgroundStarfield();
+    scene.add(bgPoints);
+
+    // 柔美紫玫瑰月光光晕背景
+    const auraMat = new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: 0x6b3e82,
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const auraSprite = new THREE.Sprite(auraMat);
+    auraSprite.position.set(0, 0.55, -2.5);
+    auraSprite.scale.set(9.5, 9.5, 1);
+    scene.add(auraSprite);
+
+    // 3D 手势/指尖流光拖尾
+    trailPositions = new Float32Array(TRAIL_COUNT * 3);
+    trailGeometry = new THREE.BufferGeometry();
+    trailGeometry.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
+    trailMaterial = new THREE.PointsMaterial({
+      color: 0xf7d89c,
+      size: 0.24,
+      map: glowTexture,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    scene.add(new THREE.Points(trailGeometry, trailMaterial));
+
+    // 3D 触屏/点击烟花粒子池
+    burstPositions = new Float32Array(MAX_BURST_POINTS * 3);
+    burstColors = new Float32Array(MAX_BURST_POINTS * 3);
+    burstGeometry = new THREE.BufferGeometry();
+    burstGeometry.setAttribute("position", new THREE.BufferAttribute(burstPositions, 3));
+    burstGeometry.setAttribute("color", new THREE.BufferAttribute(burstColors, 3));
+    const burstMat = new THREE.PointsMaterial({
+      size: 0.16,
+      map: glowTexture,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    scene.add(new THREE.Points(burstGeometry, burstMat));
   }
 
-  function getShapePoints(type, text) {
-    const points = [];
-    if (type === "text") {
-      const c = document.createElement("canvas");
-      c.width = 512;
-      c.height = 256;
-      const ctx = c.getContext("2d");
-      const len = (text || "").length;
-      const isSingleDigit = len <= 1;
-      const fontSize = isSingleDigit ? 186 : len <= 3 ? 120 : 84;
-      ctx.font = `900 ${fontSize}px "Noto Serif SC", "PingFang SC", sans-serif`;
-      ctx.fillStyle = "white";
+  function writeColor(colors, index, rgb, jitter = 0.07) {
+    const i3 = index * 3;
+    colors[i3] = Math.min(1, Math.max(0, rgb[0] + (Math.random() - 0.5) * jitter));
+    colors[i3 + 1] = Math.min(1, Math.max(0, rgb[1] + (Math.random() - 0.5) * jitter));
+    colors[i3 + 2] = Math.min(1, Math.max(0, rgb[2] + (Math.random() - 0.5) * jitter));
+  }
+
+  function buildGalaxyShape() {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      const arm = i % 4;
+      const t = Math.pow(Math.random(), 0.78);
+      const radius = 0.22 + t * 3.65;
+      const angle = radius * 1.65 + (arm * Math.PI) / 2 + (Math.random() - 0.5) * (0.35 + t * 0.35);
+
+      const spread = (1 - t * 0.42) * 0.36;
+      positions[i3] = Math.cos(angle) * radius + (Math.random() - 0.5) * spread;
+      positions[i3 + 1] = (Math.random() - 0.5) * (0.45 + (1 - t) * 0.55);
+      positions[i3 + 2] = Math.sin(angle) * radius + (Math.random() - 0.5) * spread;
+
+      // 电影感倾斜角度
+      const y = positions[i3 + 1];
+      const z = positions[i3 + 2];
+      positions[i3 + 1] = y * 0.84 - z * 0.38;
+      positions[i3 + 2] = y * 0.38 + z * 0.84;
+
+      const pick = Math.random();
+      if (pick < 0.34) writeColor(colors, i, PALETTE.gold);
+      else if (pick < 0.64) writeColor(colors, i, PALETTE.rose);
+      else if (pick < 0.84) writeColor(colors, i, PALETTE.lavender);
+      else writeColor(colors, i, PALETTE.pearl);
+
+      sizes[i] = 0.55 + Math.random() * 1.15;
+      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+    }
+    return { positions, colors, sizes, meta };
+  }
+
+  function buildCakeShape() {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    const sampleSphereCluster = (idx, cx, cy, cz, radius, rgb, ptSize, layerTag = null) => {
+      const i3 = idx * 3;
+      const u = Math.random();
+      const v = Math.random();
+      const theta = u * Math.PI * 2;
+      const phi = Math.acos(2 * v - 1);
+      const r = Math.cbrt(Math.random()) * radius;
+      positions[i3] = cx + r * Math.sin(phi) * Math.cos(theta);
+      positions[i3 + 1] = cy + r * Math.sin(phi) * Math.sin(theta);
+      positions[i3 + 2] = cz + r * Math.cos(phi);
+      writeColor(colors, idx, rgb, 0.06);
+      sizes[idx] = ptSize;
+      meta[idx] = { normY: 0, layer: layerTag, candleIndex: -1, shadeFactor: 1 };
+    };
+
+    for (let i = 0; i < BODY_PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      const r = Math.random();
+      let layerTag = null;
+      let shadeFactor = 1;
+
+      if (r < 0.09) {
+        // 1. 优雅高脚蛋糕托盘底座（托盘边沿 + 曲柄支柱 + 底座环）
+        const part = Math.random();
+        const theta = Math.random() * Math.PI * 2;
+        if (part < 0.62) {
+          const isEdge = Math.random() < 0.55;
+          const rr = isEdge ? 1.65 : Math.sqrt(Math.random()) * 1.62;
+          positions[i3] = Math.cos(theta) * rr;
+          positions[i3 + 1] = -1.24 + (isEdge ? Math.sin(theta * 24) * 0.02 + 0.03 : 0);
+          positions[i3 + 2] = Math.sin(theta) * rr;
+          writeColor(colors, i, PALETTE.gold, 0.05);
+          sizes[i] = isEdge ? 1.0 : 0.65;
+        } else if (part < 0.82) {
+          const s = Math.random();
+          const rad = 0.18 + Math.pow(s - 0.45, 2) * 0.72;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -1.24 - s * 0.44;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.champagne, 0.05);
+          sizes[i] = 0.78;
+        } else {
+          const rad = Math.sqrt(Math.random()) * 0.76;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -1.68 + (Math.random() - 0.5) * 0.025;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.gold, 0.05);
+          sizes[i] = 0.85;
+        }
+      } else if (r < 0.34) {
+        // 2. 第一层（底层波浪奶油 + 内部体积柔光）
+        layerTag = "bottom";
+        const theta = Math.random() * Math.PI * 2;
+        const mode = Math.random();
+        if (mode < 0.66) {
+          const flute = Math.sin(theta * 28) * 0.022;
+          const rad = 1.44 + flute;
+          const tY = Math.random();
+          const y = -1.21 + tY * 0.64;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = y;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, y < -1.08 ? PALETTE.gold : PALETTE.champagne);
+          sizes[i] = 0.84;
+          shadeFactor = 0.76 + tY * 0.32;
+        } else if (mode < 0.84) {
+          layerTag = "cream";
+          const rad = Math.sqrt(Math.random()) * 1.44;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -0.57 + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.cream);
+          sizes[i] = 0.72;
+        } else {
+          const rad = Math.sqrt(Math.random()) * 1.32;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -1.18 + Math.random() * 0.58;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.champagne, 0.06);
+          sizes[i] = 0.55;
+        }
+      } else if (r < 0.56) {
+        // 3. 第二层（中层腮红粉天鹅绒 + 体积填充）
+        layerTag = "top";
+        const theta = Math.random() * Math.PI * 2;
+        const mode = Math.random();
+        if (mode < 0.66) {
+          const flute = Math.sin(theta * 22) * 0.018;
+          const rad = 1.04 + flute;
+          const tY = Math.random();
+          const y = -0.57 + tY * 0.56;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = y;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, y > -0.14 ? PALETTE.blush : PALETTE.pearl);
+          sizes[i] = 0.82;
+          shadeFactor = 0.78 + tY * 0.3;
+        } else if (mode < 0.84) {
+          layerTag = "cream";
+          const rad = Math.sqrt(Math.random()) * 1.04;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -0.01 + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.pearl);
+          sizes[i] = 0.72;
+        } else {
+          const rad = Math.sqrt(Math.random()) * 0.94;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = -0.54 + Math.random() * 0.5;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.blush, 0.06);
+          sizes[i] = 0.54;
+        }
+      } else if (r < 0.71) {
+        // 4. 第三层（顶层珍珠粉玫瑰皇冠）
+        layerTag = "top";
+        const theta = Math.random() * Math.PI * 2;
+        const mode = Math.random();
+        if (mode < 0.68) {
+          const rad = 0.68 + Math.sin(theta * 16) * 0.014;
+          const y = -0.01 + Math.random() * 0.48;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = y;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.pearl);
+          sizes[i] = 0.82;
+        } else {
+          layerTag = "cream";
+          const rad = Math.sqrt(Math.random()) * 0.68;
+          positions[i3] = Math.cos(theta) * rad;
+          positions[i3 + 1] = 0.47 + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 2] = Math.sin(theta) * rad;
+          writeColor(colors, i, PALETTE.cream);
+          sizes[i] = 0.74;
+        }
+      } else if (r < 0.8) {
+        // 5. 三层丝滑玫瑰金淋面滴落
+        const tier = i % 3;
+        const theta = Math.random() * Math.PI * 2;
+        const rad = tier === 0 ? 1.46 : tier === 1 ? 1.06 : 0.7;
+        const topY = tier === 0 ? -0.57 : tier === 1 ? -0.01 : 0.47;
+        const dripLen =
+          0.1 +
+          Math.pow(Math.abs(Math.sin(theta * 5.0 + tier)), 1.6) * 0.22 +
+          Math.abs(Math.cos(theta * 9.0)) * 0.08;
+        const y = topY - Math.random() * dripLen;
+        positions[i3] = Math.cos(theta) * rad;
+        positions[i3 + 1] = y;
+        positions[i3 + 2] = Math.sin(theta) * rad;
+        writeColor(colors, i, tier === 1 ? PALETTE.gold : PALETTE.rose, 0.05);
+        sizes[i] = 0.96;
+        layerTag = "cream";
+      } else if (r < 0.87) {
+        // 6. 裱花奶油花嘴 & 草莓马卡龙球簇
+        const zone = i % 3;
+        if (zone === 0) {
+          const isLower = Math.random() < 0.58;
+          const count = isLower ? 18 : 14;
+          const k = Math.floor(Math.random() * count);
+          const ang = (k / count) * Math.PI * 2;
+          const rad = isLower ? 1.42 : 1.02;
+          const y = isLower ? -1.16 : -0.52;
+          sampleSphereCluster(
+            i,
+            Math.cos(ang) * rad,
+            y,
+            Math.sin(ang) * rad,
+            0.075,
+            isLower ? PALETTE.gold : PALETTE.pearl,
+            0.95,
+            "cream"
+          );
+          continue;
+        } else if (zone === 1) {
+          const isLowerShelf = Math.random() < 0.55;
+          const count = isLowerShelf ? 10 : 8;
+          const k = Math.floor(Math.random() * count);
+          const ang = ((k + 0.5) / count) * Math.PI * 2;
+          const rad = isLowerShelf ? 1.24 : 0.86;
+          const y = isLowerShelf ? -0.49 : 0.07;
+          sampleSphereCluster(
+            i,
+            Math.cos(ang) * rad,
+            y,
+            Math.sin(ang) * rad,
+            0.09,
+            k % 2 === 0 ? PALETTE.rose : PALETTE.blush,
+            1.0
+          );
+          continue;
+        } else {
+          const count = 10;
+          const k = Math.floor(Math.random() * count);
+          const ang = (k / count) * Math.PI * 2;
+          sampleSphereCluster(
+            i,
+            Math.cos(ang) * 0.54,
+            0.52,
+            Math.sin(ang) * 0.54,
+            0.068,
+            k % 2 === 0 ? PALETTE.rose : PALETTE.gold,
+            1.02
+          );
+          continue;
+        }
+      } else if (r < 0.92) {
+        // 7. 正面丝缎蝴蝶结 + 飘带 + 顶部爱心装饰
+        const sub = Math.random();
+        if (sub < 0.58) {
+          const t = Math.random() * Math.PI * 2;
+          const scale = 0.28;
+          positions[i3] = Math.sin(t) * scale * 1.45 + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 1] = -0.32 + Math.sin(t * 2) * scale * 0.62 + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 2] = 1.08 + Math.cos(t) * 0.04;
+          writeColor(colors, i, PALETTE.rose);
+          sizes[i] = 1.02;
+        } else if (sub < 0.84) {
+          const side = Math.random() < 0.5 ? -1 : 1;
+          const s = Math.random();
+          positions[i3] = side * (0.04 + s * 0.26) + (Math.random() - 0.5) * 0.02;
+          positions[i3 + 1] = -0.34 - s * 0.34;
+          positions[i3 + 2] = 1.08 + s * 0.16;
+          writeColor(colors, i, PALETTE.blush);
+          sizes[i] = 0.95;
+        } else {
+          const t = Math.random() * Math.PI * 2;
+          const hx = 16 * Math.pow(Math.sin(t), 3);
+          const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+          const fill = 0.4 + Math.random() * 0.6;
+          positions[i3] = (hx / 18) * 0.18 * fill;
+          positions[i3 + 1] = 0.72 + (hy / 18) * 0.18 * fill;
+          positions[i3 + 2] = (Math.random() - 0.5) * 0.03;
+          writeColor(colors, i, PALETTE.gold, 0.04);
+          sizes[i] = 1.05;
+        }
+      } else if (r < 0.96) {
+        // 8. 环绕蛋糕的双股金紫星光丝带
+        const ribbon = i % 2;
+        const t = Math.random();
+        const ang = t * Math.PI * 3.2 + ribbon * Math.PI;
+        const rad = 1.72 + Math.sin(t * Math.PI) * 0.42 + (Math.random() - 0.5) * 0.08;
+        positions[i3] = Math.cos(ang) * rad;
+        positions[i3 + 1] = -1.35 + t * 2.55 + (Math.random() - 0.5) * 0.06;
+        positions[i3 + 2] = Math.sin(ang) * rad;
+        writeColor(colors, i, ribbon === 0 ? PALETTE.gold : PALETTE.lavender, 0.08);
+        sizes[i] = 0.7 + Math.random() * 0.75;
+      } else {
+        // 9. 顶层 3 支条纹细蜡烛（对应互动点亮蜡烛索引 0/1/2）
+        const cIdx = i % CANDLE_DEFS.length;
+        const cd = CANDLE_DEFS[cIdx];
+        const theta = Math.random() * Math.PI * 2;
+        const rad = Math.random() * 0.04;
+        const h = Math.random() * cd.h;
+        positions[i3] = cd.x + Math.cos(theta) * rad;
+        positions[i3 + 1] = 0.47 + h;
+        positions[i3 + 2] = cd.z + Math.sin(theta) * rad;
+        writeColor(colors, i, Math.sin(h * 28 + theta) > 0 ? PALETTE.rose : PALETTE.pearl, 0.04);
+        sizes[i] = 0.92;
+      }
+
+      meta[i] = { normY: 0, layer: layerTag, candleIndex: -1, shadeFactor };
+    }
+
+    // 3 支蜡烛专属泪滴形烛火与温暖火星
+    for (let j = 0; j < FLAME_PARTICLE_COUNT; j++) {
+      const idx = BODY_PARTICLE_COUNT + j;
+      const i3 = idx * 3;
+      const cIdx = j % CANDLE_DEFS.length;
+      const cd = CANDLE_DEFS[cIdx];
+      const h = Math.random();
+      const taper = Math.sin(Math.pow(h, 0.75) * Math.PI) * 0.082;
+      const theta = Math.random() * Math.PI * 2;
+
+      positions[i3] = cd.x + Math.cos(theta) * taper;
+      positions[i3 + 1] = 0.47 + cd.h + 0.02 + h * 0.34;
+      positions[i3 + 2] = cd.z + Math.sin(theta) * taper;
+
+      writeColor(colors, idx, h < 0.3 ? PALETTE.pearl : PALETTE.amber, 0.04);
+      sizes[idx] = 1.48 - h * 0.6;
+      meta[idx] = { normY: 0, layer: null, candleIndex: cIdx, shadeFactor: 1 };
+    }
+
+    // 归一化高度 normY (0 = 托盘底 -1.72, 1 = 烛火尖 +1.50)，用于倒计时后由下至上螺旋显现
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const y = positions[i * 3 + 1];
+      meta[i].normY = Math.max(0, Math.min(1, (y + 1.72) / 3.22));
+    }
+
+    return { positions, colors, sizes, meta };
+  }
+
+  function buildRoseShape() {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    const petalCount = 22;
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+    const bloomCount = Math.floor(PARTICLE_COUNT * 0.78);
+    const stemCount = Math.floor(PARTICLE_COUNT * 0.12);
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      if (i < bloomCount) {
+        const pIdx = i % petalCount;
+        const layer = pIdx / (petalCount - 1);
+        const baseAngle = pIdx * goldenAngle;
+
+        const u = Math.random() * 2 - 1;
+        const v = Math.pow(Math.random(), 0.75);
+
+        const halfSpan = (0.36 + layer * 0.42) * Math.sin(v * Math.PI * 0.92);
+        const localTheta = baseAngle + u * halfSpan;
+
+        const openRadius = (0.14 + layer * 1.18) * (0.28 + 0.72 * v);
+        const curlOut = layer > 0.45 ? Math.pow(v, 2.2) * (layer - 0.45) * 0.55 : 0;
+        const r = openRadius + curlOut * 0.35;
+
+        const cupY = 0.78 - layer * 0.52 + Math.pow(v, 1.15) * (0.68 - layer * 0.28) - curlOut * 0.38;
+
+        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.015;
+        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.015;
+        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.015;
+
+        const isRim = v > 0.84 || Math.abs(u) > 0.86;
+        if (isRim) {
+          writeColor(colors, i, layer < 0.35 ? PALETTE.gold : PALETTE.blush, 0.05);
+          sizes[i] = 1.05;
+        } else {
+          writeColor(colors, i, layer < 0.25 ? PALETTE.gold : PALETTE.rose, 0.08);
+          sizes[i] = 0.74 + Math.random() * 0.45;
+        }
+      } else if (i < bloomCount + stemCount) {
+        const rel = (i - bloomCount) / stemCount;
+        if (rel < 0.58) {
+          const s = Math.random();
+          const bend = Math.sin(s * Math.PI) * 0.14;
+          const rad = Math.random() * 0.032;
+          const ang = Math.random() * Math.PI * 2;
+          positions[i3] = bend + Math.cos(ang) * rad;
+          positions[i3 + 1] = 0.15 - s * 1.85;
+          positions[i3 + 2] = Math.sin(ang) * rad;
+          writeColor(colors, i, PALETTE.gold, 0.05);
+          sizes[i] = 0.8;
+        } else {
+          const side = rel < 0.79 ? 1 : -1;
+          const lv = Math.random();
+          const lu = (Math.random() * 2 - 1) * Math.sin(lv * Math.PI) * 0.26;
+          const baseY = side > 0 ? -0.58 : -0.95;
+          positions[i3] = side * (0.08 + lv * 0.68);
+          positions[i3 + 1] = baseY + lv * 0.26 - Math.pow(lv, 2) * 0.14;
+          positions[i3 + 2] = lu;
+          writeColor(colors, i, PALETTE.champagne, 0.06);
+          sizes[i] = 0.78;
+        }
+      } else {
+        const theta = Math.random() * Math.PI * 2;
+        const rad = 1.48 + Math.random() * 1.35;
+        positions[i3] = Math.cos(theta) * rad;
+        positions[i3 + 1] = (Math.random() - 0.5) * 2.7;
+        positions[i3 + 2] = Math.sin(theta) * rad;
+        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.gold);
+        sizes[i] = 0.6 + Math.random() * 0.85;
+      }
+      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+    }
+    return { positions, colors, sizes, meta };
+  }
+
+  function buildNameShape(nameText = "小星") {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 960;
+    canvas.height = 600;
+    const ctx = canvas.getContext("2d");
+    const sampled = [];
+
+    if (ctx) {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(text, 256, 128);
 
-      const data = ctx.getImageData(0, 0, 512, 256).data;
-      const step = 2;
-      const scale = isSingleDigit ? 0.2 : 0.16;
-      for (let y = 0; y < 256; y += step) {
-        for (let x = 0; x < 512; x += step) {
-          if (data[(y * 512 + x) * 4 + 3] > 120) {
-            const ny = 1 - y / 256;
-            const nx = x / 512;
-            const hue = isSingleDigit ? (0.88 + ny * 0.22) % 1.0 : (0.86 + nx * 0.24) % 1.0;
-            const col = new THREE.Color().setHSL(hue, 0.98, isSingleDigit ? 0.66 : 0.64);
-            const px = (x - 256) * scale;
-            const py = -(y - 128) * scale;
-            points.push({
-              vec: new THREE.Vector3(px, py, isSingleDigit ? 0.55 : (Math.random() - 0.5) * 0.4),
-              type: "text",
-              size: isSingleDigit ? 1.28 : 1.06,
-              color: col,
-            });
-            // 倒计时单数字额外叠加背层微粒，增加厚度与饱和亮度
-            if (isSingleDigit) {
-              points.push({
-                vec: new THREE.Vector3(px, py, -0.55),
-                type: "text",
-                size: 1.18,
-                color: col.clone().offsetHSL(0.02, 0, 0.04),
-              });
-            }
-          }
-        }
-      }
-    } else if (type === "cake") {
-      const gold = new THREE.Color(0xfcd34d);
-      const pearlCol = new THREE.Color(0xfff5f8);
+      const len = (nameText || "").length;
+      const fontSize = len <= 2 ? 235 : len <= 4 ? 175 : 132;
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `600 ${fontSize}px "Noto Serif SC", "Songti SC", "STSong", serif`;
+      ctx.fillText(nameText, canvas.width / 2, canvas.height * 0.4);
 
-      // 1. 金色蛋糕托盘底座（增强立体轮廓）
-      const platePoints = IS_MOBILE ? 220 : 320;
-      for (let i = 0; i < platePoints; i++) {
-        const theta = (i / platePoints) * Math.PI * 2;
-        points.push({
-          vec: new THREE.Vector3(18.2 * Math.cos(theta), -15.3, 18.2 * Math.sin(theta)),
-          type: "plate",
-          size: 0.95,
-          color: gold,
-        });
-      }
-      for (let i = 0; i < 120; i++) {
-        const theta = (i / 120) * Math.PI * 2;
-        points.push({
-          vec: new THREE.Vector3(8.5 * Math.cos(theta), -18.2, 8.5 * Math.sin(theta)),
-          type: "plate",
-          size: 0.85,
-          color: gold,
-        });
-      }
-      for (let s = 0; s < 12; s++) {
-        const theta = (s / 12) * Math.PI * 2;
-        for (let y = -18.2; y <= -15.3; y += 0.45) {
-          points.push({
-            vec: new THREE.Vector3(3.2 * Math.cos(theta), y, 3.2 * Math.sin(theta)),
-            type: "plate",
-            size: 0.75,
-            color: gold,
-          });
-        }
-      }
+      ctx.fillStyle = "#ffd6e6";
+      ctx.font = '500 52px "Cormorant Garamond", Georgia, serif';
+      ctx.fillText("HAPPY BIRTHDAY", canvas.width / 2, canvas.height * 0.72);
 
-      // 2. 双层蛋糕主体 + 轮廓环 + 奶油波浪裱花 + 淋面滴落
-      const layers = [
-        { y: -15, r: 16, h: 9.5, type: "bottom", cols: 48, rows: 15, drips: 16 },
-        { y: -5.5, r: 11.5, h: 7.5, type: "top", cols: 40, rows: 13, drips: 14 },
-      ];
-      layers.forEach((l) => {
-        // 规则经纬点阵柱面，带上下明暗层次
-        for (let row = 0; row <= l.rows; row++) {
-          const tRow = row / l.rows;
-          const hy = l.y + tRow * l.h;
-          const ringCols = row === 0 || row === l.rows ? l.cols * 3 : l.cols;
-          for (let col = 0; col < ringCols; col++) {
-            const theta = (col / ringCols) * Math.PI * 2 + (row % 2) * (Math.PI / ringCols);
-            points.push({
-              vec: new THREE.Vector3(l.r * Math.cos(theta), hy, l.r * Math.sin(theta)),
-              type: "cake",
-              layer: l.type,
-              shadeFactor: 0.72 + tRow * 0.36,
-              size: row === 0 || row === l.rows ? 0.88 : 0.74,
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const step = 3;
+      for (let y = 0; y < canvas.height; y += step) {
+        for (let x = 0; x < canvas.width; x += step) {
+          const idx = (y * canvas.width + x) * 4;
+          if (img[idx] > 105) {
+            sampled.push({
+              x: ((x - canvas.width / 2) / canvas.width) * 3.85,
+              y: -((y - canvas.height / 2) / canvas.height) * 2.55,
+              isSub: y > canvas.height * 0.58,
             });
           }
         }
+      }
+    }
 
-        // 香槟金双股腰线丝带（打破单色调）
-        const ribbonY = l.y + l.h * 0.44;
-        for (let i = 0; i < 160; i++) {
-          const theta = (i / 160) * Math.PI * 2;
-          const offsetY = Math.sin(theta * 8) * 0.22;
-          points.push({
-            vec: new THREE.Vector3((l.r + 0.32) * Math.cos(theta), ribbonY + offsetY, (l.r + 0.32) * Math.sin(theta)),
-            type: "ribbon",
-            size: 0.95,
-            color: i % 2 === 0 ? new THREE.Color(0xfbbf24) : new THREE.Color(0xfde68a),
-          });
-        }
+    const textQuota = Math.floor(PARTICLE_COUNT * 0.78);
+    const wreathQuota = Math.floor(PARTICLE_COUNT * 0.9);
 
-        // 顶部奶油圆盘（黄金螺线均匀分布，不结块）
-        const creamDiscCount = IS_MOBILE ? 420 : 650;
-        const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-        for (let i = 0; i < creamDiscCount; i++) {
-          const r = l.r * 0.96 * Math.sqrt((i + 0.5) / creamDiscCount);
-          const theta = i * goldenAngle;
-          points.push({
-            vec: new THREE.Vector3(r * Math.cos(theta), l.y + l.h + 0.05, r * Math.sin(theta)),
-            type: "cake",
-            layer: "cream",
-            size: 0.66,
-          });
-        }
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      if (sampled.length > 0 && i < textQuota) {
+        const pt = sampled[i % sampled.length];
+        positions[i3] = pt.x + (Math.random() - 0.5) * 0.018;
+        positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.018;
+        positions[i3 + 2] = (Math.random() - 0.5) * 0.1;
+        writeColor(colors, i, pt.isSub ? PALETTE.rose : PALETTE.gold, 0.06);
+        sizes[i] = pt.isSub ? 0.78 : 0.95;
+      } else if (i < wreathQuota) {
+        // 星月椭圆花环框住名字
+        const theta = Math.random() * Math.PI * 2;
+        const rx = 2.05 + (Math.random() - 0.5) * 0.14;
+        const ry = 1.38 + (Math.random() - 0.5) * 0.12;
+        positions[i3] = Math.cos(theta) * rx;
+        positions[i3 + 1] = Math.sin(theta) * ry - 0.06;
+        positions[i3 + 2] = (Math.random() - 0.5) * 0.25 - 0.15;
+        writeColor(colors, i, PALETTE.blush, 0.06);
+        sizes[i] = 0.72 + Math.random() * 0.55;
+      } else {
+        const theta = Math.random() * Math.PI * 2;
+        const rad = 1.9 + Math.random() * 1.8;
+        positions[i3] = Math.cos(theta) * rad;
+        positions[i3 + 1] = (Math.random() - 0.5) * 3.1;
+        positions[i3 + 2] = Math.sin(theta) * rad * 0.45 - 0.45;
+        writeColor(colors, i, Math.random() < 0.5 ? PALETTE.pearl : PALETTE.lavender);
+        sizes[i] = 0.55 + Math.random() * 0.75;
+      }
+      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+    }
 
-        // 波浪奶油花边（上下边缘）
-        const pipingCount = IS_MOBILE ? 200 : 300;
-        for (let i = 0; i < pipingCount; i++) {
-          const theta = (i / pipingCount) * Math.PI * 2;
-          const wave = Math.sin(theta * 16) * 0.45;
-          points.push({
-            vec: new THREE.Vector3((l.r + 0.25) * Math.cos(theta), l.y + l.h + 0.28 + wave, (l.r + 0.25) * Math.sin(theta)),
-            type: "cake",
-            layer: "cream",
-            size: 0.95,
-          });
-        }
+    return { positions, colors, sizes, meta };
+  }
 
-        // 3D 奶油淋面滴落（沿着边缘自然垂落）
-        for (let d = 0; d < l.drips; d++) {
-          const theta = (d / l.drips) * Math.PI * 2 + 0.15;
-          const dripLen = 1.6 + ((Math.sin(d * 3.7) * 0.5 + 0.5) * 3.2);
-          const steps = 7;
-          for (let k = 1; k <= steps; k++) {
-            const dy = (k / steps) * dripLen;
-            points.push({
-              vec: new THREE.Vector3((l.r + 0.22) * Math.cos(theta), l.y + l.h - dy, (l.r + 0.22) * Math.sin(theta)),
-              type: "cake",
-              layer: "cream",
-              size: k === steps ? 1.05 : 0.78,
+  function buildTextShape(text) {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 768;
+    canvas.height = 420;
+    const ctx = canvas.getContext("2d");
+    const sampled = [];
+
+    const len = (text || "").length;
+    const isSingleDigit = len <= 1;
+
+    if (ctx) {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const fontSize = isSingleDigit ? 300 : len <= 3 ? 190 : 148;
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `900 ${fontSize}px "Noto Serif SC", "PingFang SC", serif`;
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const step = 3;
+      const spanX = isSingleDigit ? 3.2 : 3.7;
+      const spanY = isSingleDigit ? 2.25 : 2.15;
+      for (let y = 0; y < canvas.height; y += step) {
+        for (let x = 0; x < canvas.width; x += step) {
+          const idx = (y * canvas.width + x) * 4;
+          if (img[idx] > 110) {
+            sampled.push({
+              x: ((x - canvas.width / 2) / canvas.width) * spanX,
+              y: -((y - canvas.height / 2) / canvas.height) * spanY,
+              ny: 1 - y / canvas.height,
             });
           }
-        }
-
-        // 糖粒彩色点缀
-        for (let i = 0; i < 64; i++) {
-          const theta = Math.random() * Math.PI * 2;
-          const r = l.r + 0.35;
-          const h = 0.6 + Math.random() * (l.h - 1.2);
-          points.push({
-            vec: new THREE.Vector3(r * Math.cos(theta), l.y + h, r * Math.sin(theta)),
-            type: "sprinkle",
-            size: 0.92,
-            color: new THREE.Color().setHSL(Math.random(), 0.95, 0.68),
-          });
-        }
-      });
-
-      // 3. 顶层 12 颗多彩莓果 & 珍珠皇冠（草莓红 / 蓝莓青 / 蜜桃金 / 奶油白）
-      const crownPalette = [0xf43f5e, 0xfff1f2, 0x38bdf8, 0xfbbf24];
-      for (let b = 0; b < 12; b++) {
-        const theta = (b / 12) * Math.PI * 2;
-        const bx = 9.4 * Math.cos(theta);
-        const bz = 9.4 * Math.sin(theta);
-        const by = 2.65;
-        const isBerry = b % 2 === 0;
-        const berryCol = new THREE.Color(crownPalette[b % crownPalette.length]);
-        for (let k = 0; k < 14; k++) {
-          const phi = Math.acos(1 - (2 * (k + 0.5)) / 14);
-          const lam = Math.PI * (1 + Math.sqrt(5)) * k;
-          const sr = isBerry ? 0.62 : 0.45;
-          points.push({
-            vec: new THREE.Vector3(
-              bx + sr * Math.sin(phi) * Math.cos(lam),
-              by + sr * Math.cos(phi),
-              bz + sr * Math.sin(phi) * Math.sin(lam)
-            ),
-            type: "sprinkle",
-            size: 0.85,
-            color: berryCol,
-          });
         }
       }
+    }
 
-      // 4. 3 支螺旋条纹蜡烛 + 清晰泪滴火焰
-      const candleBaseY = 2.0;
-      CANDLE_DEFS.forEach((cd, idx) => {
-        const stickRows = 16;
-        const stickCols = 14;
-        for (let rIdx = 0; rIdx <= stickRows; rIdx++) {
-          const h = (rIdx / stickRows) * cd.h;
-          for (let cIdx = 0; cIdx < stickCols; cIdx++) {
-            const theta = (cIdx / stickCols) * Math.PI * 2;
-            const r = 0.68;
-            const col = Math.sin(h * 1.9 + theta) > 0 ? new THREE.Color(0xff4d6d) : new THREE.Color(0xffffff);
-            points.push({
-              vec: new THREE.Vector3(cd.x + r * Math.cos(theta), candleBaseY + h, cd.z + r * Math.sin(theta)),
-              type: "candle",
-              candleIndex: idx,
-              size: 0.72,
-              color: col,
-            });
-          }
-        }
+    const textQuota = Math.floor(PARTICLE_COUNT * 0.84);
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      if (sampled.length > 0 && i < textQuota) {
+        const pt = sampled[i % sampled.length];
+        positions[i3] = pt.x + (Math.random() - 0.5) * 0.016;
+        positions[i3 + 1] = pt.y + (Math.random() - 0.5) * 0.016;
+        positions[i3 + 2] = isSingleDigit ? (i % 2 === 0 ? 0.06 : -0.06) : (Math.random() - 0.5) * 0.08;
+        const c = pt.ny > 0.55 ? PALETTE.gold : pt.ny > 0.3 ? PALETTE.blush : PALETTE.rose;
+        writeColor(colors, i, c, 0.06);
+        sizes[i] = isSingleDigit ? 1.15 : 0.96;
+      } else {
+        const theta = Math.random() * Math.PI * 2;
+        const rad = 1.7 + Math.random() * 2.1;
+        positions[i3] = Math.cos(theta) * rad;
+        positions[i3 + 1] = (Math.random() - 0.5) * 3.2;
+        positions[i3 + 2] = Math.sin(theta) * rad * 0.45 - 0.55;
+        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : PALETTE.pearl);
+        sizes[i] = 0.55 + Math.random() * 0.7;
+      }
+      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+    }
 
-        const flameBaseY = candleBaseY + cd.h + 0.3;
-        const flameCount = IS_MOBILE ? 140 : 210;
-        for (let i = 0; i < flameCount; i++) {
-          const u = Math.random();
-          const h = u * 5.2;
-          const r = Math.sin(u * Math.PI) * 1.15 * Math.sqrt(Math.random());
-          const theta = Math.random() * Math.PI * 2;
-          let col = new THREE.Color(0xffb703);
-          if (u < 0.22) col.setHex(0x60a5fa);
-          else if (u > 0.7) col.setHex(0xfb5607);
-          points.push({
-            vec: new THREE.Vector3(cd.x + r * Math.cos(theta), flameBaseY + h, cd.z + r * Math.sin(theta)),
-            type: "flame",
-            candleIndex: idx,
-            size: 1.25,
-            color: col,
-          });
-        }
-      });
+    return { positions, colors, sizes, meta };
+  }
 
-      // 为每个蛋糕粒子计算从下往上的归一化高度 normY (0 = 托盘底, 1 = 烛火尖)
-      points.forEach((pt) => {
-        pt.normY = Math.max(0, Math.min(1, (pt.vec.y + 18.5) / 37.5));
+  function buildFireworkShape() {
+    const positions = new Float32Array(PARTICLE_COUNT * 3);
+    const colors = new Float32Array(PARTICLE_COUNT * 3);
+    const sizes = new Float32Array(PARTICLE_COUNT);
+    const meta = new Array(PARTICLE_COUNT);
+
+    const centers = [
+      [0, 0.65, 0],
+      [-1.05, 1.15, -0.35],
+      [1.02, 0.95, 0.25],
+      [0.12, -0.4, 0.35],
+    ];
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      const c = centers[i % centers.length];
+      const u = Math.random();
+      const v = Math.random();
+      const theta = u * 2.0 * Math.PI;
+      const phi = Math.acos(2.0 * v - 1.0);
+      const radius = 0.42 + Math.pow(Math.random(), 0.42) * 2.05;
+
+      positions[i3] = c[0] + radius * Math.sin(phi) * Math.cos(theta);
+      positions[i3 + 1] = c[1] + radius * Math.sin(phi) * Math.sin(theta);
+      positions[i3 + 2] = c[2] + radius * Math.cos(phi);
+
+      const pick = Math.random();
+      if (pick < 0.45) writeColor(colors, i, PALETTE.gold);
+      else if (pick < 0.8) writeColor(colors, i, PALETTE.rose);
+      else writeColor(colors, i, PALETTE.pearl);
+
+      sizes[i] = 0.65 + Math.random() * 1.1;
+      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+    }
+
+    return { positions, colors, sizes, meta };
+  }
+
+  function buildShapeByKey(key) {
+    if (key === "galaxy") return buildGalaxyShape();
+    if (key === "cake") return buildCakeShape();
+    if (key === "rose") return buildRoseShape();
+    if (key === "name") return buildNameShape(CFG.friendName || "小星");
+    if (key === "firework") return buildFireworkShape();
+    if (key === "greet") return buildTextShape(CFG.particleGreeting || "生日快乐");
+    return buildTextShape(key);
+  }
+
+  function yieldToMain() {
+    if (window.scheduler && typeof window.scheduler.yield === "function") {
+      return window.scheduler.yield();
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  async function preloadShapes() {
+    const keys = ["3", "2", "1", "greet", "cake", "rose", "name", "firework"];
+    for (const k of keys) {
+      if (!shapeCache[k]) {
+        shapeCache[k] = buildShapeByKey(k);
+        await yieldToMain();
+      }
+    }
+    ui.loadingText.classList.add("hidden");
+  }
+
+  function transitionTo(key, impulse = 0.14) {
+    if (!shapeCache[key]) {
+      shapeCache[key] = buildShapeByKey(key);
+    }
+    const target = shapeCache[key];
+    activeShape = key;
+    morphCurl = Math.min(1.2, 0.75 + impulse);
+
+    targetPos.set(target.positions);
+    targetCol.set(target.colors);
+    targetSizes.set(target.sizes);
+    particleMeta = target.meta;
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      velocities[i3] += (Math.random() - 0.5) * impulse;
+      velocities[i3 + 1] += (Math.random() - 0.5) * impulse;
+      velocities[i3 + 2] += (Math.random() - 0.5) * impulse;
+    }
+
+    const isTextShape = key === "name" || key === "greet" || key === "3" || key === "2" || key === "1";
+    autoRotateSpeed = isTextShape ? 0.0 : 0.16;
+    if (isTextShape) {
+      targetRotY = 0;
+      targetRotX = 0;
+    }
+    if (particleSystem?.material?.uniforms?.uIsCakeShape) {
+      particleSystem.material.uniforms.uIsCakeShape.value = key === "cake" ? 1 : 0;
+    }
+  }
+
+  function setShaderPointer(clientX, clientY, active, attract = true) {
+    if (!renderer) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    pointerNDC.set(ndcX, ndcY);
+    targetPointerActive = active ? 1 : 0;
+    attractMode = attract ? 1 : -1;
+  }
+
+  function spawnThreeBurst(clientX, clientY) {
+    if (!renderer || !camera) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+
+    const origin = new THREE.Vector3(ndcX, ndcY, 0.35).unproject(camera);
+    const dir = origin.sub(camera.position).normalize();
+    const center = camera.position.clone().add(dir.multiplyScalar(camera.position.z - 0.5));
+
+    const count = 110;
+    const gold = [0.98, 0.85, 0.58];
+    const rose = [0.97, 0.62, 0.75];
+
+    for (let i = 0; i < count; i++) {
+      if (burstPool.length >= MAX_BURST_POINTS) {
+        burstPool.shift();
+      }
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const speed = 0.75 + Math.random() * 2.05;
+      const c = Math.random() < 0.55 ? gold : rose;
+      burstPool.push({
+        x: center.x,
+        y: center.y,
+        z: center.z,
+        vx: Math.sin(phi) * Math.cos(theta) * speed,
+        vy: Math.sin(phi) * Math.sin(theta) * speed + 0.42,
+        vz: Math.cos(phi) * speed,
+        life: 0,
+        maxLife: 1.15 + Math.random() * 0.7,
+        r: c[0],
+        g: c[1],
+        b: c[2],
       });
     }
-    return points;
   }
 
-  function preloadShapes() {
-    setTimeout(() => {
-      shapeCache["3"] = getShapePoints("text", "3");
-      shapeCache["2"] = getShapePoints("text", "2");
-      shapeCache["1"] = getShapePoints("text", "1");
-      shapeCache["greet"] = getShapePoints("text", CFG.particleGreeting || "生日快乐");
-      shapeCache["name"] = getShapePoints("text", CFG.friendName || "Happy");
-      shapeCache["cake"] = getShapePoints("cake");
-      ui.loadingText.classList.add("hidden");
-    }, 60);
-  }
-
-  function transitionTo(key) {
-    const targets = shapeCache[key] || [];
-    const bgPalette = [0x38bdf8, 0xf472b6, 0xfbbf24, 0xa78bfa];
-    particlesData.forEach((p, i) => {
-      if (i < targets.length) {
-        p.baseTarget.copy(targets[i].vec);
-        p.target.copy(targets[i].vec);
-        p.type = targets[i].type;
-        p.layer = targets[i].layer || null;
-        p.candleIndex = typeof targets[i].candleIndex === "number" ? targets[i].candleIndex : -1;
-        p.baseSize = targets[i].size || 0.78;
-        p.normY = typeof targets[i].normY === "number" ? targets[i].normY : 0;
-        p.shadeFactor = typeof targets[i].shadeFactor === "number" ? targets[i].shadeFactor : 1;
-        p.targetColor = targets[i].color ? targets[i].color.clone() : new THREE.Color(0xffffff);
-        const burst = key === "3" || key === "2" || key === "1" ? 0.7 : 2.4;
-        p.current.add(
-          new THREE.Vector3((Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst, (Math.random() - 0.5) * burst)
-        );
-      } else {
-        const angle = Math.random() * Math.PI * 2;
-        const r = 34 + Math.random() * 44;
-        p.baseTarget.set(r * Math.cos(angle), (Math.random() - 0.5) * 58, r * Math.sin(angle));
-        p.target.copy(p.baseTarget);
-        p.type = "bg";
-        p.layer = null;
-        p.candleIndex = -1;
-        p.baseSize = 0.72;
-        p.normY = 0;
-        p.shadeFactor = 1;
-        p.targetColor = new THREE.Color(bgPalette[i % bgPalette.length]);
+  function updateThreeBursts(dt) {
+    if (!burstGeometry) return;
+    for (let i = burstPool.length - 1; i >= 0; i--) {
+      const p = burstPool[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        burstPool.splice(i, 1);
+        continue;
       }
-    });
+      p.vy -= 1.25 * dt;
+      p.vx *= 0.982;
+      p.vz *= 0.982;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+    }
+
+    for (let i = 0; i < MAX_BURST_POINTS; i++) {
+      const i3 = i * 3;
+      if (i < burstPool.length) {
+        const p = burstPool[i];
+        const fade = 1 - p.life / p.maxLife;
+        burstPositions[i3] = p.x;
+        burstPositions[i3 + 1] = p.y;
+        burstPositions[i3 + 2] = p.z;
+        burstColors[i3] = p.r * fade;
+        burstColors[i3 + 1] = p.g * fade;
+        burstColors[i3 + 2] = p.b * fade;
+      } else {
+        burstPositions[i3] = 0;
+        burstPositions[i3 + 1] = -999;
+        burstPositions[i3 + 2] = 0;
+      }
+    }
+
+    burstGeometry.attributes.position.needsUpdate = true;
+    burstGeometry.attributes.color.needsUpdate = true;
   }
 
   // --- 2D 特效画布（魔法棒光轨 + 烟花彩带）---
@@ -705,21 +1470,47 @@
     fxCtx.globalAlpha = 1;
   }
 
-  // --- 3D 粒子主更新循环 ---
-  function updateParticles() {
-    const positions = particleSystem.geometry.attributes.position.array;
-    const colors = particleSystem.geometry.attributes.aColor.array;
-    const sizes = particleSystem.geometry.attributes.aSize.array;
-    simTime += 0.02;
+  // --- 3D 粒子主更新循环（弹簧物理 + Curl 流场 + 烛火 + 螺旋显现）---
+  const tempColorA = new THREE.Color();
+  const tempColorB = new THREE.Color(0xfde68a);
+  const tempColorFist = new THREE.Color(0xffd166);
 
-    const blowInfluence = blowProgress / 100;
-    let musicBeat = 0;
-    if (analyser && freqData) {
-      analyser.getByteFrequencyData(freqData);
-      let bass = 0;
-      for (let i = 0; i < 12; i++) bass += freqData[i];
-      musicBeat = bass / (12 * 255);
+  function updateParticles(dt) {
+    if (!particleSystem) return;
+    const safeDt = Math.min(dt || 0.016, 0.05);
+    simTime += safeDt;
+
+    const uniforms = particleSystem.material.uniforms;
+    uniforms.uTime.value = simTime;
+
+    targetCollapse = isFistCharging ? fistChargePower : 0;
+    currentCollapse += (targetCollapse - currentCollapse) * Math.min(1, safeDt * 5.0);
+    pointerActive += (targetPointerActive - pointerActive) * Math.min(1, safeDt * 6.0);
+    morphCurl = Math.max(0, morphCurl - safeDt * 0.85);
+
+    uniforms.uCollapse.value = currentCollapse;
+    uniforms.uMorphCurl.value = morphCurl;
+    uniforms.uPointerActive.value = pointerActive;
+    uniforms.uAttractMode.value = attractMode;
+
+    // 投影 NDC 指针到 3D 局部空间并更新拖尾
+    const rayVec = new THREE.Vector3(pointerNDC.x, pointerNDC.y, 0.5).unproject(camera);
+    const rayDir = rayVec.sub(camera.position).normalize();
+    const worldPt = camera.position.clone().add(rayDir.multiplyScalar(camera.position.z));
+    pointerWorld.copy(worldPt);
+    const localPt = particleSystem.worldToLocal(worldPt.clone());
+    uniforms.uPointer.value.copy(localPt);
+
+    for (let i = TRAIL_COUNT - 1; i > 0; i--) {
+      trailPositions[i * 3] = trailPositions[(i - 1) * 3];
+      trailPositions[i * 3 + 1] = trailPositions[(i - 1) * 3 + 1];
+      trailPositions[i * 3 + 2] = trailPositions[(i - 1) * 3 + 2];
     }
+    trailPositions[0] = pointerWorld.x;
+    trailPositions[1] = pointerWorld.y;
+    trailPositions[2] = pointerWorld.z + 0.4;
+    trailGeometry.attributes.position.needsUpdate = true;
+    trailMaterial.opacity = pointerActive * 0.68;
 
     if (cakeRevealing) {
       const elapsed = performance.now() - cakeRevealStart;
@@ -730,126 +1521,170 @@
       }
     }
 
-    const bgColors = [0x38bdf8, 0xf472b6, 0xfbbf24, 0xa78bfa];
+    const blowInfluence = blowProgress / 100;
+    let musicBeat = 0;
+    if (analyser && freqData) {
+      analyser.getByteFrequencyData(freqData);
+      let bass = 0;
+      for (let i = 0; i < 12; i++) bass += freqData[i];
+      musicBeat = bass / (12 * 255);
+    }
+
+    // 弹簧物理参数 & 插值
+    const stiffness = isFistCharging ? 16.0 : currentState === STATE.COUNTDOWN ? 18.0 : 13.5;
+    const damping = 0.84;
+    const colorLerp = Math.min(1, safeDt * 4.5);
+    const flameLerp = Math.min(1, safeDt * 4.5);
+    const posStep = safeDt * 2.15;
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const p = particlesData[i];
-      const target = p.target.clone();
+      const i3 = i * 3;
+      const m = particleMeta[i];
+      let tx = targetPos[i3];
+      let ty = targetPos[i3 + 1];
+      let tz = targetPos[i3 + 2];
 
-      if (p.type === "cake") {
-        if (p.layer === "bottom") {
-          p.targetColor.set(CAKE_THEME.bottom).offsetHSL(-0.025 * (1 - p.shadeFactor), 0.08, (p.shadeFactor - 0.88) * 0.24);
-        } else if (p.layer === "top") {
-          p.targetColor.set(CAKE_THEME.top).offsetHSL(-0.025 * (1 - p.shadeFactor), 0.08, (p.shadeFactor - 0.88) * 0.22);
-        } else if (p.layer === "cream") {
-          p.targetColor.set(CAKE_THEME.cream);
+      let cr = targetCol[i3];
+      let cg = targetCol[i3 + 1];
+      let cb = targetCol[i3 + 2];
+
+      // 仅当用户在右上角调色盘修改过配色时，实时覆盖蛋糕主层颜色
+      if (cakeThemeOverridden && activeShape === "cake" && m && m.layer) {
+        if (m.layer === "bottom") {
+          tempColorA
+            .set(CAKE_THEME.bottom)
+            .offsetHSL(-0.025 * (1 - m.shadeFactor), 0.08, (m.shadeFactor - 0.88) * 0.24);
+          cr = tempColorA.r;
+          cg = tempColorA.g;
+          cb = tempColorA.b;
+        } else if (m.layer === "top") {
+          tempColorA
+            .set(CAKE_THEME.top)
+            .offsetHSL(-0.025 * (1 - m.shadeFactor), 0.08, (m.shadeFactor - 0.88) * 0.22);
+          cr = tempColorA.r;
+          cg = tempColorA.g;
+          cb = tempColorA.b;
+        } else if (m.layer === "cream") {
+          tempColorA.set(CAKE_THEME.cream);
+          cr = tempColorA.r;
+          cg = tempColorA.g;
+          cb = tempColorA.b;
         }
-      }
-
-      if (currentState === STATE.INTRO || currentState === STATE.AWAKEN) {
-        const angle = p.angle + simTime * 0.14;
-        const r = p.radius + Math.sin(simTime * 0.6 + i * 0.01) * 8;
-        target.x = Math.cos(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
-        target.z = Math.sin(angle) * r * (currentState === STATE.INTRO ? 2.4 : 1.35);
-        target.y = p.baseTarget.y * 0.45 + Math.sin(simTime * 0.7 + target.x * 0.06) * 10;
-        const hue = (0.85 + Math.sin(simTime * 0.15 + i * 0.002) * 0.14 + 1) % 1;
-        p.targetColor.setHSL(hue, 0.9, 0.62);
-      } else if (p.type === "bg") {
-        const angle = p.angle + simTime * 0.08 + p.orbitSpeed;
-        const r = p.radius + Math.sin(simTime + i * 0.02) * 4 + musicBeat * 6;
-        target.x = Math.cos(angle) * r;
-        target.z = Math.sin(angle) * r;
-        target.y = p.baseTarget.y + Math.sin(simTime + p.noiseOffset) * 2.5;
-        p.targetColor.setHex(bgColors[i % bgColors.length]);
-      }
-
-      // 握拳聚能压缩特效
-      if (isFistCharging) {
-        target.multiplyScalar(1 - fistChargePower * 0.78);
-        p.targetColor.lerp(new THREE.Color(0xffd166), fistChargePower * 0.45);
       }
 
       // 倒计时后：蛋糕从下往上螺旋生长动画
       let revealHidden = false;
       let revealBoost = 1;
-      if (cakeRevealing && p.type !== "bg") {
-        if (p.normY > cakeRevealProgress) {
+      if (cakeRevealing && activeShape === "cake" && m) {
+        if (m.normY > cakeRevealProgress) {
           revealHidden = true;
-          target.y = -20;
+          ty = -1.85;
         } else {
-          const distFromFront = cakeRevealProgress - p.normY;
+          const distFromFront = cakeRevealProgress - m.normY;
           if (distFromFront < 0.14) {
-            const localT = distFromFront / 0.14; // 0 -> 1
+            const localT = distFromFront / 0.14;
             const swirl = (1 - localT) * 1.1;
             const cosS = Math.cos(swirl);
             const sinS = Math.sin(swirl);
-            const tx = target.x * (1 + (1 - localT) * 0.35);
-            const tz = target.z * (1 + (1 - localT) * 0.35);
-            target.x = tx * cosS - tz * sinS;
-            target.z = tx * sinS + tz * cosS;
-            p.targetColor.lerp(new THREE.Color(0xfde68a), (1 - localT) * 0.75);
-            revealBoost = 1 + (1 - localT) * 0.55;
+            const sx = tx * (1 + (1 - localT) * 0.35);
+            const sz = tz * (1 + (1 - localT) * 0.35);
+            tx = sx * cosS - sz * sinS;
+            tz = sx * sinS + sz * cosS;
+            const k = (1 - localT) * 0.72;
+            cr += (tempColorB.r - cr) * k;
+            cg += (tempColorB.g - cg) * k;
+            cb += (tempColorB.b - cb) * k;
+            revealBoost = 1 + (1 - localT) * 0.5;
           }
         }
       }
 
-      // 蜡烛火焰状态控制（未点燃 vs 已点燃 vs 正在吹灭）
+      if (isFistCharging && fistChargePower > 0.05) {
+        const k = fistChargePower * 0.4;
+        cr += (tempColorFist.r - cr) * k;
+        cg += (tempColorFist.g - cg) * k;
+        cb += (tempColorFist.b - cb) * k;
+      }
+
+      // 烛火状态控制（每支蜡烛独立点亮、吹气飘散）
+      let desiredSize = targetSizes[i] * (1 + musicBeat * 0.22) * revealBoost;
       if (revealHidden) {
-        sizes[i] = 0;
-      } else if (p.type === "flame") {
-        const isLit = p.candleIndex >= 0 && litCandles[p.candleIndex];
-        if (!isLit && currentState === STATE.LIGHTING) {
-          sizes[i] = 0.25;
-          p.targetColor.setHex(0x6b7280);
-        } else if (currentState === STATE.CELEBRATION || currentState === STATE.SURPRISE) {
-          target.y += 45;
-          sizes[i] = Math.max(0, sizes[i] * 0.9);
-        } else {
-          const flicker = Math.sin(simTime * 7 + p.noiseOffset) * 0.45;
-          target.x += flicker;
+        desiredSize = 0;
+      } else if (i >= BODY_PARTICLE_COUNT && activeShape === "cake") {
+        const cIdx = m ? m.candleIndex : -1;
+        const isLit = cIdx >= 0 && litCandles[cIdx];
+        let targetLit = 0;
+        if (currentState === STATE.SURPRISE || currentState === STATE.CELEBRATION) {
+          targetLit = 0;
+          desiredSize = 0;
+        } else if (isLit || currentState === STATE.BLOWING) {
+          targetLit = Math.max(0, 1 - blowInfluence);
           if (blowInfluence > 0.05) {
-            const lift = blowInfluence * 22;
-            target.y += lift;
-            target.x += (Math.random() - 0.5) * lift * 0.7;
-            p.targetColor.lerp(new THREE.Color(0xe5e7eb), 0.18);
+            ty += blowInfluence * 1.65;
+            tx += (Math.random() - 0.5) * blowInfluence * 0.55;
+            cr += (0.9 - cr) * 0.25;
+            cg += (0.92 - cg) * 0.25;
+            cb += (0.96 - cb) * 0.25;
           }
-          sizes[i] = Math.max(0, (1.28 + Math.sin(simTime * 5 + i) * 0.2) * (1 - blowInfluence));
+        } else {
+          targetLit = 0;
+          desiredSize *= 0.55;
         }
-      } else {
-        const base = p.baseSize || 0.78;
-        const twinkle = p.type === "bg" || p.type === "sprinkle" ? Math.sin(simTime * 2.5 + i) * 0.22 : 0;
-        sizes[i] = Math.max(0.35, (base + twinkle + musicBeat * 0.35) * revealBoost);
+        currentFlameLit[i] += (targetLit - currentFlameLit[i]) * flameLerp;
       }
 
-      const lerpSpeed = isFistCharging ? 0.16 : currentState === STATE.COUNTDOWN ? 0.19 : cakeRevealing ? 0.14 : 0.09;
-      p.current.lerp(target, lerpSpeed);
-      positions[i * 3] = p.current.x;
-      positions[i * 3 + 1] = p.current.y;
-      positions[i * 3 + 2] = p.current.z;
+      const ax = (tx - currentPos[i3]) * stiffness;
+      const ay = (ty - currentPos[i3 + 1]) * stiffness;
+      const az = (tz - currentPos[i3 + 2]) * stiffness;
 
-      colors[i * 3] += (p.targetColor.r - colors[i * 3]) * 0.12;
-      colors[i * 3 + 1] += (p.targetColor.g - colors[i * 3 + 1]) * 0.12;
-      colors[i * 3 + 2] += (p.targetColor.b - colors[i * 3 + 2]) * 0.12;
+      velocities[i3] = (velocities[i3] + ax * safeDt) * damping;
+      velocities[i3 + 1] = (velocities[i3 + 1] + ay * safeDt) * damping;
+      velocities[i3 + 2] = (velocities[i3 + 2] + az * safeDt) * damping;
+
+      currentPos[i3] += velocities[i3] * posStep;
+      currentPos[i3 + 1] += velocities[i3 + 1] * posStep;
+      currentPos[i3 + 2] += velocities[i3 + 2] * posStep;
+
+      currentCol[i3] += (cr - currentCol[i3]) * colorLerp;
+      currentCol[i3 + 1] += (cg - currentCol[i3 + 1]) * colorLerp;
+      currentCol[i3 + 2] += (cb - currentCol[i3 + 2]) * colorLerp;
+
+      currentSizes[i] += (desiredSize - currentSizes[i]) * (revealHidden ? 0.35 : colorLerp);
     }
 
-    particleSystem.geometry.attributes.position.needsUpdate = true;
-    particleSystem.geometry.attributes.aColor.needsUpdate = true;
-    particleSystem.geometry.attributes.aSize.needsUpdate = true;
+    const attrs = particleSystem.geometry.attributes;
+    attrs.position.needsUpdate = true;
+    attrs.color.needsUpdate = true;
+    attrs.aSize.needsUpdate = true;
+    attrs.aFlameLit.needsUpdate = true;
+
+    // 优雅旋转舞台
+    const isTextView =
+      activeShape === "name" || activeShape === "greet" || activeShape === "3" || activeShape === "2" || activeShape === "1";
 
     if (cakeRevealing) {
-      // 从下往上螺旋升起时同步缓速旋转一圈，由快渐慢
       const ease = 1 - Math.pow(1 - cakeRevealProgress, 3);
       particleSystem.rotation.y = -Math.PI * 2.0 * (1 - ease);
-    } else if (currentState === STATE.LIGHTING || currentState === STATE.BLOWING || currentState === STATE.CELEBRATION) {
+      targetRotY = particleSystem.rotation.y;
+    } else if (isTextView) {
+      const swayY = Math.sin(simTime * 0.55) * 0.1;
+      particleSystem.rotation.y += (swayY - particleSystem.rotation.y) * Math.min(1, safeDt * 4.5);
+      particleSystem.rotation.x += (targetRotX * 0.35 - particleSystem.rotation.x) * Math.min(1, safeDt * 4.5);
+    } else {
       if (!isDraggingCake) {
         rotationVelocity *= 0.94;
-        particleSystem.rotation.y += rotationVelocity + autoRotateSpeed;
+        targetRotY += safeDt * autoRotateSpeed + rotationVelocity;
       }
-    } else if (currentState === STATE.COUNTDOWN) {
-      particleSystem.rotation.y = Math.sin(simTime * 0.35) * 0.12;
-    } else {
-      particleSystem.rotation.y = 0;
+      particleSystem.rotation.y += (targetRotY - particleSystem.rotation.y) * Math.min(1, safeDt * 5.0);
+      particleSystem.rotation.x += (targetRotX - particleSystem.rotation.x) * Math.min(1, safeDt * 5.0);
     }
+
+    if (bgPoints) {
+      bgPoints.rotation.y = simTime * 0.025;
+      bgPoints.rotation.x = Math.sin(simTime * 0.08) * 0.05;
+    }
+
+    updateThreeBursts(safeDt);
   }
 
   // --- 悄悄话提示条 ---
@@ -948,16 +1783,20 @@
     candleLitOrder = 0;
     ui.candleDots.forEach((d) => d.classList.remove("lit"));
 
-    transitionTo("cake");
+    transitionTo("cake", 0.24);
     if (!REDUCED_MOTION) {
       cakeRevealing = true;
       cakeRevealStart = performance.now();
       cakeRevealProgress = 0;
-      particlesData.forEach((p) => {
-        if (p.type !== "bg") {
-          p.current.set(p.target.x * 0.6, -21, p.target.z * 0.6);
-        }
-      });
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const i3 = i * 3;
+        currentPos[i3] = targetPos[i3] * 0.6;
+        currentPos[i3 + 1] = -1.85;
+        currentPos[i3 + 2] = targetPos[i3 + 2] * 0.6;
+        velocities[i3] = 0;
+        velocities[i3 + 1] = 0;
+        velocities[i3 + 2] = 0;
+      }
     } else {
       cakeRevealing = false;
       cakeRevealProgress = 1;
@@ -1179,17 +2018,24 @@
     spawnBurst(window.innerWidth * 0.5, window.innerHeight * 0.45, 42);
     spawnBurst(window.innerWidth * 0.25, window.innerHeight * 0.32, 26);
     spawnBurst(window.innerWidth * 0.75, window.innerHeight * 0.32, 26);
+    spawnThreeBurst(cx, cy);
 
-    // 3D 粒子先向外径向炸开，再聚合成目标形状
-    particlesData.forEach((p) => {
-      const dir = p.current.clone();
-      if (dir.lengthSq() < 0.01) dir.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
-      dir.normalize();
-      p.current.addScaledVector(dir, 14 + Math.random() * 14);
-    });
+    // 3D 粒子向外径向炸开并伴随 Curl 流场旋涡聚合成目标形状
+    morphCurl = 1.2;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const i3 = i * 3;
+      const x = currentPos[i3];
+      const y = currentPos[i3 + 1];
+      const z = currentPos[i3 + 2];
+      const len = Math.hypot(x, y, z) || 1;
+      const kick = 1.4 + Math.random() * 1.8;
+      velocities[i3] += (x / len) * kick;
+      velocities[i3 + 1] += (y / len) * kick;
+      velocities[i3 + 2] += (z / len) * kick;
+    }
 
     if (shapeKey) {
-      transitionTo(shapeKey);
+      transitionTo(shapeKey, 0.45);
     }
   }
 
@@ -1235,6 +2081,7 @@
       ui.camStatusText.textContent = "NO HAND";
       ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
       handPointer.active = false;
+      targetPointerActive = 0;
       isFistCharging = false;
       fistChargePower = 0;
       prevGesture = currentGesture;
@@ -1270,6 +2117,7 @@
     const sx = (1 - tip.x) * window.innerWidth;
     const sy = tip.y * window.innerHeight;
     handPointer = { active: true, x: sx, y: sy };
+    setShaderPointer(sx, sy, true, currentGesture !== "OPEN_PALM");
 
     // 食指或张手移动产生星尘光轨
     if (currentGesture === "POINTING" || currentGesture === "OPEN_PALM") {
@@ -1311,15 +2159,17 @@
         lastGestureTriggerTime = now;
 
         if (currentState === STATE.CELEBRATION) {
-          sandboxShapeIdx = (sandboxShapeIdx + 1) % 3;
-          const nextShape = ["name", "greet", "cake"][sandboxShapeIdx];
+          sandboxShapeIdx = (sandboxShapeIdx + 1) % 4;
+          const nextShape = ["name", "rose", "greet", "cake"][sandboxShapeIdx];
           triggerMagicBurst(nextShape, sx, sy);
           const label =
             nextShape === "name"
               ? CFG.friendName || "你"
-              : nextShape === "greet"
-                ? CFG.particleGreeting || "生日快乐"
-                : "生日蛋糕";
+              : nextShape === "rose"
+                ? "星光玫瑰"
+                : nextShape === "greet"
+                  ? CFG.particleGreeting || "生日快乐"
+                  : "生日蛋糕";
           showWhisper(`✨ 星光绽放！为你聚成「${label}」`, 3200);
         } else {
           triggerMagicBurst(null, sx, sy);
@@ -1369,7 +2219,7 @@
       const palmX = lm[9].x;
       const dx = palmX - lastHandX;
       if (currentGesture === "OPEN_PALM" && Math.abs(dx) > 0.004) {
-        rotationVelocity += dx * -0.28;
+        rotationVelocity += dx * -0.45;
       }
       lastHandX = palmX;
     }
@@ -1463,6 +2313,7 @@
     const canvasArea = document.getElementById("canvas-container");
 
     const onPointerDown = (x, y) => {
+      setShaderPointer(x, y, true, true);
       if (currentState === STATE.AWAKEN) {
         isFistCharging = true;
       }
@@ -1474,6 +2325,7 @@
         isDraggingCake = true;
         dragMoved = false;
         prevPointerX = x;
+        prevPointerY = y;
         rotationVelocity = 0;
         if (currentState === STATE.CELEBRATION) {
           if (touchHoldTimer) clearTimeout(touchHoldTimer);
@@ -1487,13 +2339,15 @@
     };
 
     const onPointerMove = (x, y) => {
+      setShaderPointer(x, y, true, true);
       if (currentState === STATE.LIGHTING && isDraggingCake) {
         addWandSpark(x, y);
         checkCandleLightingAt(x, y);
       }
       if (isDraggingCake) {
         const dx = x - prevPointerX;
-        if (Math.abs(dx) > 4) {
+        const dy = y - prevPointerY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
           dragMoved = true;
           if (touchHoldTimer) {
             clearTimeout(touchHoldTimer);
@@ -1501,9 +2355,13 @@
           }
           if (currentState === STATE.CELEBRATION) isFistCharging = false;
         }
-        rotationVelocity = dx * (IS_MOBILE ? 0.014 : 0.008);
-        particleSystem.rotation.y += rotationVelocity;
+        const rotStepX = dx * (IS_MOBILE ? 0.011 : 0.0075);
+        const rotStepY = dy * (IS_MOBILE ? 0.005 : 0.0035);
+        targetRotY += rotStepX;
+        targetRotX = Math.max(-0.55, Math.min(0.55, targetRotX + rotStepY));
+        rotationVelocity = rotStepX * 0.35;
         prevPointerX = x;
+        prevPointerY = y;
       }
       if (currentState === STATE.CELEBRATION && isDraggingCake) {
         addWandSpark(x, y);
@@ -1514,6 +2372,9 @@
       if (touchHoldTimer) {
         clearTimeout(touchHoldTimer);
         touchHoldTimer = null;
+      }
+      if (!handPointer.active) {
+        targetPointerActive = 0;
       }
       if (currentState === STATE.AWAKEN && isFistCharging) {
         isFistCharging = false;
@@ -1528,10 +2389,11 @@
         if (isFistCharging && fistChargePower > 0.15) {
           isFistCharging = false;
           fistChargePower = 0;
-          sandboxShapeIdx = (sandboxShapeIdx + 1) % 3;
-          triggerMagicBurst(["name", "greet", "cake"][sandboxShapeIdx], x, y);
+          sandboxShapeIdx = (sandboxShapeIdx + 1) % 4;
+          triggerMagicBurst(["name", "rose", "greet", "cake"][sandboxShapeIdx], x, y);
         } else if (isDraggingCake && !dragMoved) {
           spawnBurst(x, y, 26);
+          spawnThreeBurst(x, y);
         }
         isFistCharging = false;
         fistChargePower = 0;
@@ -1541,12 +2403,19 @@
 
     canvasArea.addEventListener("pointerdown", (e) => onPointerDown(e.clientX, e.clientY));
     window.addEventListener("pointermove", (e) => {
-      if (isDraggingCake || isFistCharging) onPointerMove(e.clientX, e.clientY);
+      if (isDraggingCake || isFistCharging || !handPointer.active) {
+        if (isDraggingCake || isFistCharging) {
+          onPointerMove(e.clientX, e.clientY);
+        } else if (e.pointerType === "mouse") {
+          setShaderPointer(e.clientX, e.clientY, true, true);
+        }
+      }
     });
     window.addEventListener("pointerup", (e) => onPointerUp(e.clientX, e.clientY));
     window.addEventListener("pointercancel", () => {
       isDraggingCake = false;
       isFistCharging = false;
+      if (!handPointer.active) targetPointerActive = 0;
     });
 
     // 启动按钮：模式 1（开启相机+麦克风）
@@ -1637,9 +2506,18 @@
       }
     });
 
-    document.getElementById("picker-bottom").addEventListener("input", (e) => (CAKE_THEME.bottom = e.target.value));
-    document.getElementById("picker-top").addEventListener("input", (e) => (CAKE_THEME.top = e.target.value));
-    document.getElementById("picker-cream").addEventListener("input", (e) => (CAKE_THEME.cream = e.target.value));
+    document.getElementById("picker-bottom").addEventListener("input", (e) => {
+      cakeThemeOverridden = true;
+      CAKE_THEME.bottom = e.target.value;
+    });
+    document.getElementById("picker-top").addEventListener("input", (e) => {
+      cakeThemeOverridden = true;
+      CAKE_THEME.top = e.target.value;
+    });
+    document.getElementById("picker-cream").addEventListener("input", (e) => {
+      cakeThemeOverridden = true;
+      CAKE_THEME.cream = e.target.value;
+    });
 
     const presets = {
       berry: { bottom: "#E11D74", top: "#FB7185", cream: "#FFF3DB" },
@@ -1651,6 +2529,7 @@
       btn.addEventListener("click", () => {
         const p = presets[btn.dataset.preset];
         if (!p) return;
+        cakeThemeOverridden = true;
         Object.assign(CAKE_THEME, p);
         document.getElementById("picker-bottom").value = p.bottom;
         document.getElementById("picker-top").value = p.top;
@@ -1685,17 +2564,24 @@
 
     // 沙盒快捷按钮
     let morphToggle = false;
-    ui.fxFireworkBtn.addEventListener("click", () => triggerMagicBurst(null));
+    ui.fxFireworkBtn.addEventListener("click", () => triggerMagicBurst("firework"));
     ui.fxMorphBtn.addEventListener("click", () => {
       morphToggle = !morphToggle;
       triggerMagicBurst(morphToggle ? "name" : "greet");
     });
-    ui.fxCakeBtn.addEventListener("click", () => transitionTo("cake"));
+    if (ui.fxRoseBtn) {
+      ui.fxRoseBtn.addEventListener("click", () => triggerMagicBurst("rose"));
+    }
+    ui.fxCakeBtn.addEventListener("click", () => transitionTo("cake", 0.25));
   }
 
   // --- 主动画循环 ---
   function animate() {
     requestAnimationFrame(animate);
+    const now = performance.now();
+    const dt = (now - lastFrameTime) / 1000;
+    lastFrameTime = now;
+
     if (currentState === STATE.AWAKEN && isFistCharging) {
       fistChargePower = Math.min(1, fistChargePower + 0.025);
       if (fistChargePower >= 1) {
@@ -1707,8 +2593,12 @@
       fistChargePower = Math.min(1, fistChargePower + 0.03);
     }
     updateBlowProgress();
-    updateParticles();
-    renderer.render(scene, camera);
+    updateParticles(dt);
+    if (composer) {
+      composer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
     renderFxCanvas();
   }
 
