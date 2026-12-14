@@ -194,8 +194,8 @@
   }
 
   // --- 3D Three.js 粒子舞台（Bokeh 景深 + Curl Noise + UnrealBloom）---
-  const PARTICLE_COUNT = IS_MOBILE ? 22000 : 38000;
-  const FLAME_PARTICLE_COUNT = IS_MOBILE ? 520 : 900;
+  const PARTICLE_COUNT = IS_MOBILE ? 30000 : 38000;
+  const FLAME_PARTICLE_COUNT = IS_MOBILE ? 710 : 900;
   const BODY_PARTICLE_COUNT = PARTICLE_COUNT - FLAME_PARTICLE_COUNT;
 
   const PALETTE = {
@@ -349,9 +349,9 @@
       float glow = exp(-dist * dist * sharpness);
       float edgeFade = smoothstep(0.5, 0.22, dist);
 
-      // 通透晶莹光辉，保留高饱和金粉色彩并激活 Bloom 泛光
-      float energy = mix(0.70, 0.28, vBokeh);
-      vec3 litColor = vColor * (1.32 + glow * 0.28);
+      // 保留通透晶莹光辉，交由 OutputPass ACESFilmic + sRGB 提亮调暖
+      float energy = mix(0.41, 0.17, vBokeh);
+      vec3 litColor = vColor * (1.16 + glow * 0.24);
 
       gl_FragColor = vec4(litColor, glow * edgeFade * vAlpha * energy);
     }
@@ -374,8 +374,63 @@
     return tex;
   }
 
+  const OutputShader = {
+    uniforms: {
+      tDiffuse: { value: null },
+      uExposure: { value: 1.34 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform float uExposure;
+      varying vec2 vUv;
+
+      vec3 acesFit(vec3 v) {
+        vec3 a = v * (v + 0.0245786) - 0.000090537;
+        vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+        return a / b;
+      }
+
+      vec3 acesMap(vec3 color) {
+        const mat3 inMat = mat3(
+          vec3(0.59719, 0.07600, 0.02840),
+          vec3(0.35458, 0.90834, 0.13383),
+          vec3(0.04823, 0.01566, 0.83777)
+        );
+        const mat3 outMat = mat3(
+          vec3(1.60475, -0.10208, -0.00327),
+          vec3(-0.53108, 1.10813, -0.07276),
+          vec3(-0.07367, -0.00605, 1.07602)
+        );
+        color *= uExposure / 0.6;
+        color = inMat * color;
+        color = acesFit(color);
+        color = outMat * color;
+        return clamp(color, 0.0, 1.0);
+      }
+
+      vec3 toSRGB(vec3 c) {
+        vec3 higher = vec3(1.055) * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - vec3(0.055);
+        vec3 lower = c * vec3(12.92);
+        return mix(lower, higher, step(vec3(0.0031308), c));
+      }
+
+      void main() {
+        vec4 texel = texture2D(tDiffuse, vUv);
+        vec3 mapped = acesMap(texel.rgb);
+        gl_FragColor = vec4(toSRGB(mapped), texel.a);
+      }
+    `,
+  };
+
   function createBackgroundStarfield() {
-    const count = IS_MOBILE ? 800 : 1300;
+    const count = 1300;
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
@@ -406,7 +461,7 @@
   function initThree() {
     const container = document.getElementById("canvas-container");
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0d0818);
+    scene.background = new THREE.Color(0x0d0818).convertSRGBToLinear();
 
     camera = new THREE.PerspectiveCamera(48, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 50);
 
@@ -423,7 +478,7 @@
 
     updateCameraDistance();
 
-    // UnrealBloom 后处理（离线或加载失败时平滑降级为直接渲染）
+    // UnrealBloom + OutputPass (ACESFilmic 1.34 + sRGB)，与原项目渲染管线一致
     if (
       typeof THREE.EffectComposer === "function" &&
       typeof THREE.RenderPass === "function" &&
@@ -437,8 +492,16 @@
         0.62,
         0.3
       );
-      bloomPass.renderToScreen = true;
-      composer.addPass(bloomPass);
+      if (typeof THREE.ShaderPass === "function") {
+        bloomPass.renderToScreen = false;
+        composer.addPass(bloomPass);
+        const outputPass = new THREE.ShaderPass(OutputShader);
+        outputPass.renderToScreen = true;
+        composer.addPass(outputPass);
+      } else {
+        bloomPass.renderToScreen = true;
+        composer.addPass(bloomPass);
+      }
     }
 
     glowTexture = createGlowTexture();
@@ -541,12 +604,12 @@
     bgPoints = createBackgroundStarfield();
     scene.add(bgPoints);
 
-    // 柔美紫玫瑰月光光晕背景
+    // 柔美紫玫瑰月光光晕背景（linear 转换以匹配 OutputPass）
     const auraMat = new THREE.SpriteMaterial({
       map: glowTexture,
-      color: 0x6b3e82,
+      color: new THREE.Color(0x6b3e82).convertSRGBToLinear(),
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.22,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
