@@ -982,11 +982,11 @@
     const sizes = new Float32Array(PARTICLE_COUNT);
     const meta = new Array(PARTICLE_COUNT);
 
-    // 深褶皱阴影 -> 丝绒正红花瓣 -> 上缘柔和亮红卷边 -> 翠绿花萼复叶与红棕皮刺
-    const colCreviceDark = [0.34, 0.004, 0.012];
-    const colDeepCrimson = [0.72, 0.015, 0.035];
-    const colVelvetRed = [0.96, 0.03, 0.075];
-    const colLipHighlight = [1.0, 0.26, 0.22];
+    // 深绯红暗部 -> 丝绒正红花瓣 -> 上缘亮红卷边（保证花托底部丰盈饱满无断层）
+    const colCreviceDark = [0.62, 0.018, 0.04];
+    const colDeepCrimson = [0.84, 0.024, 0.055];
+    const colVelvetRed = [0.98, 0.036, 0.085];
+    const colLipHighlight = [1.0, 0.24, 0.2];
     const colStemGreen = [0.08, 0.56, 0.15];
     const colLeafDark = [0.05, 0.42, 0.11];
     const colLeafVein = [0.26, 0.88, 0.3];
@@ -1023,7 +1023,7 @@
       { s: 0.91, ang: -0.2 },
     ];
 
-    const petalCount = 32;
+    const petalCount = 34;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     const bloomCount = Math.floor(PARTICLE_COUNT * 0.66);
     const foliageCount = Math.floor(PARTICLE_COUNT * 0.29);
@@ -1031,66 +1031,67 @@
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
       if (i < bloomCount) {
-        // 1. 层层向内收拢、花心紧凑卷曲、花瓣边缘柔和外翻的饱满红玫瑰
+        // 1. 外层大瓣微翻卷 -> 中层逐层上拱向内收拢 -> 花心略微内收的立体玫瑰酒杯
         const pIdx = i % petalCount;
         const layer = pIdx / (petalCount - 1);
         const baseAngle = pIdx * goldenAngle;
 
-        // 46% 粒子精准描绘花瓣上缘柔和外卷轮廓，让层层花瓣圈线清晰立体
-        const isEdgeDraw = i % 11 < 5;
+        // 35% 粒子勾勒花瓣上缘，65% 丰盈填充花瓣弧面（不显单薄）
+        const isEdgeDraw = i % 14 < 5;
         let u;
         let v;
         if (isEdgeDraw) {
-          if (Math.random() < 0.8) {
+          if (Math.random() < 0.78) {
             u = Math.random() * 2 - 1;
             v = 0.88 + Math.random() * 0.12;
           } else {
             u = (Math.random() < 0.5 ? -1 : 1) * (0.87 + Math.random() * 0.13);
-            v = 0.28 + Math.random() * 0.72;
+            v = 0.25 + Math.random() * 0.75;
           }
         } else {
           u = Math.random() * 2 - 1;
-          v = Math.pow(Math.random(), 0.75);
+          v = Math.pow(Math.random(), 0.92);
         }
 
-        // 内层螺旋包裹极宽 (1.05 rad) 形成紧凑卷曲花心；外层宽大杯状相抱
-        const halfSpan = (0.72 + (1 - layer) * 0.36 + layer * 0.24) * Math.pow(Math.sin(v * Math.PI * 0.88), 0.58);
-        // 螺旋扭转：内层随高度微微盘旋，呈现紧凑卷心感
-        const spiralTwist = (1 - layer) * v * 0.48;
+        const halfSpan = (0.58 + layer * 0.52) * Math.pow(Math.sin(v * Math.PI * 0.88), 0.6);
+        const spiralTwist = (1 - layer) * v * 0.55;
         const localTheta = baseAngle + u * halfSpan + spiralTwist;
 
-        // 杯状向内收拢 + 上缘微微柔和向外翻卷
-        const innerR = 0.045 + Math.pow(layer, 0.86) * 0.56;
-        const cupBelly = Math.sin(v * Math.PI * 0.85) * (0.1 + layer * 0.26);
-        const inwardCup = -Math.pow(v, 1.9) * (0.04 + layer * 0.1);
-        const softLipCurl =
-          v > 0.78 ? Math.pow((v - 0.78) / 0.22, 1.8) * (0.04 + layer * 0.15) : 0;
-        const r = Math.max(0.03, innerR + cupBelly + inwardCup + softLipCurl);
+        // 从花托底部紧收 (0.04..0.16) 圆润膨起形成酒杯腹壁，再随层级微收或外翻
+        const baseAttach = 0.03 + layer * 0.13;
+        const cupExpand = Math.pow(Math.sin(Math.pow(v, 0.72) * Math.PI * 0.86), 0.85) * (0.08 + Math.pow(layer, 0.88) * 0.44);
+        const inwardCup = -Math.pow(v, 1.8) * (0.075 - layer * 0.035);
+        // 仅中/外层大型花瓣上缘柔和外翻并微微下垂，呈自然弧顶而非一条水平齐线
+        const outerRoll =
+          layer > 0.45 && v > 0.7
+            ? Math.pow((v - 0.7) / 0.3, 1.65) * ((layer - 0.45) / 0.55) * 0.18
+            : 0;
+        const r = Math.max(0.025, baseAttach + cupExpand + inwardCup + outerRoll);
 
-        // 平缓饱满的玫瑰花冠（不再尖尖地像未开的花骨朵）
-        const petalBottom = 0.14 - layer * 0.18;
-        const topWave = Math.cos(u * 1.35) * 0.035 - Math.abs(u) * 0.025;
-        const petalHeight = 0.52 + (1 - layer) * 0.05 + topWave;
-        const cupY = petalBottom + Math.pow(v, 0.68) * petalHeight - softLipCurl * 0.52;
+        // 高度曲线：花心内陷 (~0.64)，中层隆起拱圆 (~0.77)，外层大花瓣圆润翻卷 (~0.58..0.66)
+        const midCrown = Math.sin(Math.pow(layer, 0.85) * Math.PI) * 0.14;
+        const petalBottom = 0.16 - layer * 0.2;
+        const topWave = Math.cos(u * 1.4) * 0.03 - Math.abs(u) * 0.025;
+        const petalHeight = 0.46 + layer * 0.26 + midCrown + topWave;
+        const cupY = petalBottom + Math.pow(v, 0.82) * petalHeight - outerRoll * 0.72;
 
-        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.007;
-        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.007;
-        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.007;
+        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.008;
+        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.008;
+        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.008;
 
         const isRim = v > 0.88 || Math.abs(u) > 0.88;
         if (isRim) {
-          const rimT = Math.min(1, 0.25 + layer * 0.75);
+          const rimT = Math.min(1, 0.28 + layer * 0.72);
           writeColor(colors, i, lerpCol(colVelvetRed, colLipHighlight, rimT), 0.03);
-          sizes[i] = 0.8;
+          sizes[i] = 0.78;
         } else {
-          // 花瓣下腹与内侧留出深红暗影褶皱，突出层层叠叠的立体纵深
-          const lit = Math.pow(v, 1.25) * (0.55 + layer * 0.45);
+          const lit = Math.pow(v, 0.95) * (0.55 + layer * 0.45);
           const bodyCol =
-            lit < 0.38
-              ? lerpCol(colCreviceDark, colDeepCrimson, lit / 0.38)
-              : lerpCol(colDeepCrimson, colVelvetRed, (lit - 0.38) / 0.62);
+            lit < 0.4
+              ? lerpCol(colCreviceDark, colDeepCrimson, lit / 0.4)
+              : lerpCol(colDeepCrimson, colVelvetRed, (lit - 0.4) / 0.6);
           writeColor(colors, i, bodyCol, 0.035);
-          sizes[i] = 0.52 + Math.random() * 0.22;
+          sizes[i] = 0.58 + Math.random() * 0.24;
         }
       } else if (i < bloomCount + foliageCount) {
         const rel = (i - bloomCount) / foliageCount;
@@ -1510,7 +1511,7 @@
       targetRotY = 0;
       targetRotX = 0;
     } else if (key === "rose") {
-      targetRotX = 0.34;
+      targetRotX = 0.28;
     } else {
       targetRotX = 0;
     }
