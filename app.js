@@ -23,8 +23,6 @@
   let activeShape = "galaxy";
   let shapeCache = {};
   let scene, camera, renderer, composer, bloomPass, particleSystem, bgPoints, glowTexture;
-  let trailPositions, trailGeometry, trailMaterial;
-  const TRAIL_COUNT = 26;
   const burstPool = [];
   const MAX_BURST_POINTS = 720;
   let burstPositions, burstColors, burstGeometry;
@@ -38,13 +36,6 @@
   let morphCurl = 0;
   let targetCollapse = 0;
   let currentCollapse = 0;
-
-  // 指针/手势能量场
-  const pointerNDC = new THREE.Vector2(0, 0);
-  const pointerWorld = new THREE.Vector3(0, 0, 0);
-  let pointerActive = 0;
-  let targetPointerActive = 0;
-  let attractMode = 1;
 
   // 蛋糕与蜡烛状态
   const CAKE_THEME = {
@@ -230,9 +221,6 @@
     uniform float uCollapse;
     uniform float uMorphCurl;
     uniform float uFocalDist;
-    uniform float uPointerActive;
-    uniform float uAttractMode;
-    uniform vec3 uPointer;
 
     varying vec3 vColor;
     varying float vAlpha;
@@ -324,20 +312,6 @@
       } else {
         float twinkle = 0.74 + 0.26 * sin(uTime * 2.1 + aSeed * 31.4);
         vAlpha = twinkle;
-      }
-
-      // 手势 / 触屏指针漩涡交互场
-      if (uPointerActive > 0.01) {
-        vec3 delta = pos - uPointer;
-        float d = length(delta);
-        float radius = 1.65;
-        if (d < radius && d > 0.001) {
-          float strength = (1.0 - d / radius) * uPointerActive;
-          vec3 dir = normalize(delta);
-          vec3 swirl = cross(dir, vec3(0.0, 0.0, 1.0));
-          pos += dir * (-uAttractMode * strength * 0.42) + swirl * strength * 0.24;
-          pos.z += strength * 0.18;
-        }
       }
 
       vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
@@ -556,9 +530,6 @@
         uCollapse: { value: 0 },
         uMorphCurl: { value: 0 },
         uFocalDist: { value: camera.position.z },
-        uPointerActive: { value: 0 },
-        uAttractMode: { value: 1 },
-        uPointer: { value: new THREE.Vector3() },
       },
     });
 
@@ -583,21 +554,6 @@
     auraSprite.position.set(0, 0.55, -2.5);
     auraSprite.scale.set(9.5, 9.5, 1);
     scene.add(auraSprite);
-
-    // 3D 手势/指尖流光拖尾
-    trailPositions = new Float32Array(TRAIL_COUNT * 3);
-    trailGeometry = new THREE.BufferGeometry();
-    trailGeometry.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
-    trailMaterial = new THREE.PointsMaterial({
-      color: 0xf7d89c,
-      size: 0.24,
-      map: glowTexture,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    scene.add(new THREE.Points(trailGeometry, trailMaterial));
 
     // 3D 触屏/点击烟花粒子池
     burstPositions = new Float32Array(MAX_BURST_POINTS * 3);
@@ -1283,16 +1239,6 @@
     }
   }
 
-  function setShaderPointer(clientX, clientY, active, attract = true) {
-    if (!renderer) return;
-    const rect = renderer.domElement.getBoundingClientRect();
-    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const ndcY = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
-    pointerNDC.set(ndcX, ndcY);
-    targetPointerActive = active ? 1 : 0;
-    attractMode = attract ? 1 : -1;
-  }
-
   function spawnThreeBurst(clientX, clientY) {
     if (!renderer || !camera) return;
     const rect = renderer.domElement.getBoundingClientRect();
@@ -1485,32 +1431,10 @@
 
     targetCollapse = isFistCharging ? fistChargePower : 0;
     currentCollapse += (targetCollapse - currentCollapse) * Math.min(1, safeDt * 5.0);
-    pointerActive += (targetPointerActive - pointerActive) * Math.min(1, safeDt * 6.0);
     morphCurl = Math.max(0, morphCurl - safeDt * 0.85);
 
     uniforms.uCollapse.value = currentCollapse;
     uniforms.uMorphCurl.value = morphCurl;
-    uniforms.uPointerActive.value = pointerActive;
-    uniforms.uAttractMode.value = attractMode;
-
-    // 投影 NDC 指针到 3D 局部空间并更新拖尾
-    const rayVec = new THREE.Vector3(pointerNDC.x, pointerNDC.y, 0.5).unproject(camera);
-    const rayDir = rayVec.sub(camera.position).normalize();
-    const worldPt = camera.position.clone().add(rayDir.multiplyScalar(camera.position.z));
-    pointerWorld.copy(worldPt);
-    const localPt = particleSystem.worldToLocal(worldPt.clone());
-    uniforms.uPointer.value.copy(localPt);
-
-    for (let i = TRAIL_COUNT - 1; i > 0; i--) {
-      trailPositions[i * 3] = trailPositions[(i - 1) * 3];
-      trailPositions[i * 3 + 1] = trailPositions[(i - 1) * 3 + 1];
-      trailPositions[i * 3 + 2] = trailPositions[(i - 1) * 3 + 2];
-    }
-    trailPositions[0] = pointerWorld.x;
-    trailPositions[1] = pointerWorld.y;
-    trailPositions[2] = pointerWorld.z + 0.4;
-    trailGeometry.attributes.position.needsUpdate = true;
-    trailMaterial.opacity = pointerActive * 0.68;
 
     if (cakeRevealing) {
       const elapsed = performance.now() - cakeRevealStart;
@@ -2081,7 +2005,6 @@
       ui.camStatusText.textContent = "NO HAND";
       ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
       handPointer.active = false;
-      targetPointerActive = 0;
       isFistCharging = false;
       fistChargePower = 0;
       prevGesture = currentGesture;
@@ -2117,7 +2040,6 @@
     const sx = (1 - tip.x) * window.innerWidth;
     const sy = tip.y * window.innerHeight;
     handPointer = { active: true, x: sx, y: sy };
-    setShaderPointer(sx, sy, true, currentGesture !== "OPEN_PALM");
 
     // 食指或张手移动产生星尘光轨
     if (currentGesture === "POINTING" || currentGesture === "OPEN_PALM") {
@@ -2313,7 +2235,6 @@
     const canvasArea = document.getElementById("canvas-container");
 
     const onPointerDown = (x, y) => {
-      setShaderPointer(x, y, true, true);
       if (currentState === STATE.AWAKEN) {
         isFistCharging = true;
       }
@@ -2339,7 +2260,6 @@
     };
 
     const onPointerMove = (x, y) => {
-      setShaderPointer(x, y, true, true);
       if (currentState === STATE.LIGHTING && isDraggingCake) {
         addWandSpark(x, y);
         checkCandleLightingAt(x, y);
@@ -2373,9 +2293,6 @@
         clearTimeout(touchHoldTimer);
         touchHoldTimer = null;
       }
-      if (!handPointer.active) {
-        targetPointerActive = 0;
-      }
       if (currentState === STATE.AWAKEN && isFistCharging) {
         isFistCharging = false;
         if (fistChargePower > 0.35) {
@@ -2403,19 +2320,14 @@
 
     canvasArea.addEventListener("pointerdown", (e) => onPointerDown(e.clientX, e.clientY));
     window.addEventListener("pointermove", (e) => {
-      if (isDraggingCake || isFistCharging || !handPointer.active) {
-        if (isDraggingCake || isFistCharging) {
-          onPointerMove(e.clientX, e.clientY);
-        } else if (e.pointerType === "mouse") {
-          setShaderPointer(e.clientX, e.clientY, true, true);
-        }
+      if (isDraggingCake || isFistCharging) {
+        onPointerMove(e.clientX, e.clientY);
       }
     });
     window.addEventListener("pointerup", (e) => onPointerUp(e.clientX, e.clientY));
     window.addEventListener("pointercancel", () => {
       isDraggingCake = false;
       isFistCharging = false;
-      if (!handPointer.active) targetPointerActive = 0;
     });
 
     // 启动按钮：模式 1（开启相机+麦克风）
