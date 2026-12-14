@@ -982,14 +982,15 @@
     const sizes = new Float32Array(PARTICLE_COUNT);
     const meta = new Array(PARTICLE_COUNT);
 
-    // 专属低杂色高饱和色彩：避免在 OutputPass 下叠成白雾，保留丝绒花瓣与鎏金勾边层次
-    const colCoreRuby = [0.92, 0.04, 0.22];
-    const colPetalRose = [1.0, 0.14, 0.44];
-    const colPetalPink = [1.0, 0.34, 0.62];
-    const colRimGold = [1.0, 0.64, 0.1];
-    const colRimBlush = [1.0, 0.48, 0.68];
-    const colEmerald = [0.1, 0.78, 0.42];
-    const colLeafEdge = [0.34, 0.92, 0.58];
+    // 还原经典红玫瑰高饱和天鹅绒配色：深邃暗红花心 -> 正红花瓣 -> 亮珊瑚红卷边 -> 翠绿复叶脉络 + 红棕皮刺
+    const colDeepCrimson = [0.64, 0.015, 0.03];
+    const colVelvetRed = [0.95, 0.03, 0.07];
+    const colLitRed = [1.0, 0.08, 0.12];
+    const colLipHighlight = [1.0, 0.22, 0.16];
+    const colStemGreen = [0.08, 0.56, 0.15];
+    const colLeafDark = [0.05, 0.42, 0.11];
+    const colLeafVein = [0.26, 0.88, 0.3];
+    const colThorn = [0.72, 0.22, 0.08];
 
     const lerpCol = (a, b, t) => [
       a[0] + (b[0] - a[0]) * t,
@@ -997,115 +998,217 @@
       a[2] + (b[2] - a[2]) * t,
     ];
 
-    const petalCount = 30;
+    const stemCenterAt = (s) => ({
+      x: -0.05 + Math.sin(s * Math.PI * 0.95) * 0.14,
+      y: -0.04 - s * 1.64,
+      z: Math.cos(s * Math.PI * 0.85) * 0.04 - 0.02,
+    });
+
+    // 6 片羽状复叶小叶定义（左右各 1 组三出羽状复叶：1 顶小叶 + 2 侧小叶）
+    const leaflets = [
+      // 左侧复叶（主枝较长、偏下）
+      { bx: -0.62, by: -0.78, bz: 0.04, dx: -0.44, dy: -0.14, dz: 0.08, len: 0.54, wid: 0.26 }, // 顶小叶
+      { bx: -0.34, by: -0.82, bz: 0.03, dx: -0.22, dy: 0.34, dz: 0.12, len: 0.42, wid: 0.21 },  // 上侧小叶
+      { bx: -0.38, by: -0.84, bz: 0.02, dx: -0.26, dy: -0.36, dz: -0.08, len: 0.44, wid: 0.22 }, // 下侧小叶
+      // 右侧复叶（偏上）
+      { bx: 0.56, by: -0.56, bz: -0.02, dx: 0.42, dy: -0.08, dz: 0.08, len: 0.52, wid: 0.25 }, // 顶小叶
+      { bx: 0.32, by: -0.64, bz: -0.01, dx: 0.18, dy: 0.34, dz: 0.12, len: 0.4, wid: 0.2 },   // 上侧小叶
+      { bx: 0.34, by: -0.66, bz: -0.02, dx: 0.24, dy: -0.34, dz: -0.08, len: 0.42, wid: 0.21 }, // 下侧小叶
+    ];
+
+    const thorns = [
+      { s: 0.18, ang: 0.4 },
+      { s: 0.3, ang: Math.PI + 0.3 },
+      { s: 0.43, ang: -0.35 },
+      { s: 0.56, ang: Math.PI - 0.4 },
+      { s: 0.69, ang: 0.25 },
+      { s: 0.81, ang: Math.PI + 0.25 },
+      { s: 0.91, ang: -0.2 },
+    ];
+
+    const petalCount = 34;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-    const bloomCount = Math.floor(PARTICLE_COUNT * 0.76);
-    const stemCount = Math.floor(PARTICLE_COUNT * 0.16);
+    const bloomCount = Math.floor(PARTICLE_COUNT * 0.65);
+    const foliageCount = Math.floor(PARTICLE_COUNT * 0.3);
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
       if (i < bloomCount) {
+        // 1. 高心卷边红玫瑰花头（紧致螺旋高心 + 饱满弧形内抱花瓣 + 上缘微翻卷唇）
         const pIdx = i % petalCount;
         const layer = pIdx / (petalCount - 1);
         const baseAngle = pIdx * goldenAngle;
 
-        // 42% 粒子集中勾勒每片花瓣的卷曲金粉边缘，让花瓣轮廓立体分明
-        const isEdgeDraw = (i % 12) < 5;
+        const isEdgeDraw = i % 10 < 4;
         let u;
         let v;
         if (isEdgeDraw) {
-          if (Math.random() < 0.62) {
+          if (Math.random() < 0.72) {
             u = Math.random() * 2 - 1;
-            v = 0.87 + Math.random() * 0.13;
+            v = 0.85 + Math.random() * 0.15;
           } else {
-            u = (Math.random() < 0.5 ? -1 : 1) * (0.85 + Math.random() * 0.15);
-            v = 0.18 + Math.random() * 0.82;
+            u = (Math.random() < 0.5 ? -1 : 1) * (0.86 + Math.random() * 0.14);
+            v = 0.25 + Math.random() * 0.75;
           }
         } else {
           u = Math.random() * 2 - 1;
           v = Math.pow(Math.random(), 0.78);
         }
 
-        const halfSpan = (0.42 + layer * 0.48) * Math.pow(Math.sin(v * Math.PI * 0.88), 0.72);
+        // 紧致花心宽包裹角 -> 外层宽大圆形花瓣
+        const halfSpan = (0.58 + (1 - layer) * 0.35 + layer * 0.18) * Math.pow(Math.sin(v * Math.PI * 0.86), 0.65);
         const localTheta = baseAngle + u * halfSpan;
 
-        const openRadius = (0.1 + Math.pow(layer, 0.88) * 1.04) * (0.2 + 0.8 * Math.pow(v, 0.85));
-        const curlOut = layer > 0.25 ? Math.pow(v, 2.35) * (layer - 0.25) * 0.48 : 0;
-        const r = openRadius + curlOut * 0.34;
+        // 圆润饱满的高心玫瑰比例（略收窄外扩半径，提升纵深饱满度）
+        const baseR = 0.03 + Math.pow(layer, 0.92) * 0.3;
+        const swell = Math.sin(Math.pow(v, 0.72) * Math.PI * 0.84) * (0.12 + Math.pow(layer, 0.85) * 0.34);
+        const lipCurl =
+          layer > 0.24 ? Math.pow(Math.max(0, (v - 0.74) / 0.26), 1.75) * (0.03 + (layer - 0.24) * 0.2) : 0;
+        const r = baseR + swell + lipCurl;
 
-        // 顶部控制在 y ≈ +1.05 以下，留出上方标题区且花苞呈优雅酒杯状
-        const cupY = 0.34 - layer * 0.42 + Math.pow(v, 0.92) * (0.68 - layer * 0.18) - curlOut * 0.42;
+        const petalBottom = 0.16 - layer * 0.22;
+        const petalHeight = 0.78 - layer * 0.16; // 高心花型纵深更饱满
+        const cupY = petalBottom + Math.pow(v, 0.7) * petalHeight - lipCurl * 0.58;
 
-        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.01;
-        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.01;
-        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.01;
+        positions[i3] = Math.cos(localTheta) * r + (Math.random() - 0.5) * 0.008;
+        positions[i3 + 1] = cupY + (Math.random() - 0.5) * 0.008;
+        positions[i3 + 2] = Math.sin(localTheta) * r + (Math.random() - 0.5) * 0.008;
 
-        const isRim = v > 0.86 || Math.abs(u) > 0.84;
+        const isRim = v > 0.84 || Math.abs(u) > 0.86;
         if (isRim) {
-          const rimC = lerpCol(colRimGold, colRimBlush, Math.max(0, (layer - 0.25) * 0.85));
-          writeColor(colors, i, rimC, 0.04);
-          sizes[i] = 0.84;
-        } else {
-          const bodyC =
-            layer < 0.32
-              ? lerpCol(colCoreRuby, colPetalRose, layer / 0.32)
-              : lerpCol(colPetalRose, colPetalPink, (layer - 0.32) / 0.68);
-          writeColor(colors, i, bodyC, 0.05);
-          sizes[i] = 0.54 + Math.random() * 0.28;
-        }
-      } else if (i < bloomCount + stemCount) {
-        const rel = (i - bloomCount) / stemCount;
-        if (rel < 0.22) {
-          // 5 片星形翠绿花萼托住花托
-          const sIdx = i % 5;
-          const baseAng = (sIdx / 5) * Math.PI * 2 + 0.3;
-          const sv = Math.random();
-          const su = (Math.random() * 2 - 1) * (1 - sv) * 0.22;
-          const rad = 0.14 + sv * 0.56;
-          const ang = baseAng + su;
-          positions[i3] = Math.cos(ang) * rad;
-          positions[i3 + 1] = -0.1 - Math.sin(sv * Math.PI * 0.85) * 0.14 - sv * 0.12;
-          positions[i3 + 2] = Math.sin(ang) * rad;
-          writeColor(colors, i, sv > 0.72 ? colLeafEdge : colEmerald, 0.04);
-          sizes[i] = 0.72;
-        } else if (rel < 0.62) {
-          // 优雅 S 形弯曲花茎 + 少量小刺点缀
-          const s = Math.random();
-          const bendX = Math.sin(s * Math.PI * 1.15) * 0.14;
-          const bendZ = Math.cos(s * Math.PI * 0.9) * 0.05 - 0.03;
-          const rad = Math.random() * 0.036;
-          const ang = Math.random() * Math.PI * 2;
-          positions[i3] = bendX + Math.cos(ang) * rad;
-          positions[i3 + 1] = -0.14 - s * 1.54;
-          positions[i3 + 2] = bendZ + Math.sin(ang) * rad;
-          writeColor(colors, i, colEmerald, 0.04);
+          const rimCol = lerpCol(colLitRed, colLipHighlight, 0.35 + layer * 0.65);
+          writeColor(colors, i, rimCol, 0.03);
           sizes[i] = 0.76;
         } else {
-          // 两侧对称锯齿感双叶（叶脉 + 叶缘提亮）
-          const side = rel < 0.81 ? 1 : -1;
-          const lv = Math.random();
-          const span = Math.sin(Math.pow(lv, 0.75) * Math.PI) * 0.24;
-          const isEdgeOrVein = (i % 6) === 0;
-          const lu = isEdgeOrVein
-            ? (Math.random() < 0.45 ? 0 : (Math.random() < 0.5 ? -1 : 1) * span)
-            : (Math.random() * 2 - 1) * span;
-          const stemY = side > 0 ? -0.66 : -1.04;
-          const stemBend = Math.sin(((0.14 - stemY) / 1.54) * Math.PI * 1.15) * 0.14;
-          positions[i3] = stemBend + side * (0.04 + lv * 0.66);
-          positions[i3 + 1] = stemY + lv * 0.28 - Math.pow(lv, 2.1) * 0.16;
-          positions[i3 + 2] = lu + side * lv * 0.12;
-          writeColor(colors, i, isEdgeOrVein ? colLeafEdge : colEmerald, 0.04);
-          sizes[i] = isEdgeOrVein ? 0.76 : 0.64;
+          const shade = v * 0.7 + layer * 0.3;
+          const bodyCol = shade < 0.45 ? lerpCol(colDeepCrimson, colVelvetRed, shade / 0.45) : lerpCol(colVelvetRed, colLitRed, (shade - 0.45) / 0.55);
+          writeColor(colors, i, bodyCol, 0.04);
+          sizes[i] = 0.52 + Math.random() * 0.24;
+        }
+      } else if (i < bloomCount + foliageCount) {
+        const rel = (i - bloomCount) / foliageCount;
+        if (rel < 0.12) {
+          // 2. 5 片下弯尖细绿色花萼（紧托红玫瑰底部）
+          const sIdx = i % 5;
+          const baseAng = (sIdx / 5) * Math.PI * 2 + 0.2;
+          const sv = Math.random();
+          const su = (Math.random() * 2 - 1) * (1 - sv) * 0.16;
+          const ang = baseAng + su;
+          const rad = 0.1 + sv * 0.48;
+          positions[i3] = Math.cos(ang) * rad;
+          positions[i3 + 1] = -0.04 - Math.pow(sv, 1.35) * 0.28;
+          positions[i3 + 2] = Math.sin(ang) * rad;
+          writeColor(colors, i, sv > 0.7 ? colLeafVein : colStemGreen, 0.04);
+          sizes[i] = 0.72;
+        } else if (rel < 0.34) {
+          // 3. 主花梗 + 2 条叶柄支梗
+          const sub = Math.random();
+          if (sub < 0.76) {
+            const s = Math.random();
+            const c = stemCenterAt(s);
+            const rad = Math.random() * 0.042;
+            const ang = Math.random() * Math.PI * 2;
+            positions[i3] = c.x + Math.cos(ang) * rad;
+            positions[i3 + 1] = c.y;
+            positions[i3 + 2] = c.z + Math.sin(ang) * rad;
+            writeColor(colors, i, colStemGreen, 0.04);
+            sizes[i] = 0.76;
+          } else {
+            // 左右叶柄（连接主茎到羽状复叶）
+            const isLeft = Math.random() < 0.5;
+            const t = Math.random();
+            const origin = stemCenterAt(isLeft ? 0.52 : 0.36);
+            const endX = isLeft ? -0.62 : 0.56;
+            const endY = isLeft ? -0.78 : -0.56;
+            const endZ = isLeft ? 0.04 : -0.02;
+            positions[i3] = origin.x + (endX - origin.x) * t + (Math.random() - 0.5) * 0.015;
+            positions[i3 + 1] = origin.y + (endY - origin.y) * t + (Math.random() - 0.5) * 0.015;
+            positions[i3 + 2] = origin.z + (endZ - origin.z) * t + (Math.random() - 0.5) * 0.015;
+            writeColor(colors, i, colStemGreen, 0.04);
+            sizes[i] = 0.7;
+          }
+        } else if (rel < 0.44) {
+          // 4. 7 枚下钩状红棕玫瑰皮刺（图鉴核心识别特征）
+          const th = thorns[i % thorns.length];
+          const c = stemCenterAt(th.s);
+          const tv = Math.random(); // 0 = 刺根, 1 = 刺尖
+          const tw = (1 - tv) * 0.032 * (Math.random() * 2 - 1);
+          const dirX = Math.cos(th.ang);
+          const dirZ = Math.sin(th.ang);
+          const reach = 0.035 + tv * 0.115;
+          const hookDrop = Math.pow(tv, 1.5) * 0.055;
+          positions[i3] = c.x + dirX * reach - dirZ * tw;
+          positions[i3 + 1] = c.y - hookDrop + (Math.random() - 0.5) * 0.015 * (1 - tv);
+          positions[i3 + 2] = c.z + dirZ * reach + dirX * tw;
+          writeColor(colors, i, colThorn, 0.04);
+          sizes[i] = 0.74 - tv * 0.16;
+        } else {
+          // 5. 羽状复叶（每侧 3 片小叶 + 主叶脉/羽状侧脉 + 锯齿亮边）
+          const lf = leaflets[i % leaflets.length];
+          const dirLen = Math.hypot(lf.dx, lf.dy, lf.dz) || 1;
+          const ux = lf.dx / dirLen;
+          const uy = lf.dy / dirLen;
+          const uz = lf.dz / dirLen;
+          // 叶片横向法向量
+          let px = -uy;
+          let py = ux;
+          let pz = 0.15;
+          const pLen = Math.hypot(px, py, pz) || 1;
+          px /= pLen;
+          py /= pLen;
+          pz /= pLen;
+
+          const lv = Math.pow(Math.random(), 0.85);
+          const halfW = Math.sin(Math.pow(lv, 0.65) * Math.PI) * lf.wid;
+
+          // 按比例分布：主叶脉、羽状侧脉、锯齿边缘、叶面填充
+          const pick = i % 10;
+          let lu;
+          let isVeinOrEdge = false;
+          if (pick === 0) {
+            // 中央主叶脉
+            lu = 0;
+            isVeinOrEdge = true;
+          } else if (pick === 1 || pick === 2) {
+            // 羽状侧脉（4 对斜向叶脉）
+            const veinIdx = 1 + (i % 4);
+            const baseLv = veinIdx / 5;
+            const side = pick === 1 ? 1 : -1;
+            const vt = Math.random();
+            const veinLv = Math.min(0.96, baseLv + vt * 0.14);
+            const maxVW = Math.sin(Math.pow(veinLv, 0.65) * Math.PI) * lf.wid;
+            lu = side * vt * maxVW * 0.92;
+            positions[i3] = lf.bx + ux * (veinLv * lf.len) + px * lu;
+            positions[i3 + 1] = lf.by + uy * (veinLv * lf.len) + py * lu - Math.pow(veinLv, 2) * 0.04;
+            positions[i3 + 2] = lf.bz + uz * (veinLv * lf.len) + pz * lu;
+            writeColor(colors, i, colLeafVein, 0.04);
+            sizes[i] = 0.7;
+            meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+            continue;
+          } else if (pick === 3) {
+            // 锯齿状叶缘高光
+            const serration = 1 + Math.sin(lv * Math.PI * 16) * 0.06;
+            lu = (Math.random() < 0.5 ? -1 : 1) * halfW * serration;
+            isVeinOrEdge = true;
+          } else {
+            lu = (Math.random() * 2 - 1) * halfW;
+          }
+
+          positions[i3] = lf.bx + ux * (lv * lf.len) + px * lu;
+          positions[i3 + 1] = lf.by + uy * (lv * lf.len) + py * lu - Math.pow(lv, 2) * 0.04;
+          positions[i3 + 2] = lf.bz + uz * (lv * lf.len) + pz * lu;
+          writeColor(colors, i, isVeinOrEdge ? colLeafVein : colLeafDark, 0.04);
+          sizes[i] = isVeinOrEdge ? 0.74 : 0.7;
         }
       } else {
-        // 稀疏温柔的星尘光环（点缀而不抢花朵轮廓）
+        // 6. 极轻柔微星光尘（不抢主体红玫瑰与绿叶轮廓）
         const theta = Math.random() * Math.PI * 2;
-        const rad = 1.52 + Math.random() * 1.18;
+        const rad = 1.65 + Math.random() * 1.15;
         positions[i3] = Math.cos(theta) * rad;
-        positions[i3 + 1] = -0.25 + (Math.random() - 0.5) * 2.5;
+        positions[i3 + 1] = -0.25 + (Math.random() - 0.5) * 2.6;
         positions[i3 + 2] = Math.sin(theta) * rad;
-        writeColor(colors, i, Math.random() < 0.55 ? PALETTE.lavender : colRimGold, 0.05);
-        sizes[i] = 0.48 + Math.random() * 0.52;
+        writeColor(colors, i, Math.random() < 0.6 ? PALETTE.gold : PALETTE.rose, 0.04);
+        sizes[i] = 0.42 + Math.random() * 0.42;
       }
       meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
     }
