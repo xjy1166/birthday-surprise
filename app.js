@@ -24,7 +24,7 @@
   let shapeCache = {};
   let scene, camera, renderer, composer, bloomPass, particleSystem, bgPoints, glowTexture;
   const burstPool = [];
-  const MAX_BURST_POINTS = 1800;
+  const MAX_BURST_POINTS = 960;
   let burstPositions, burstColors, burstGeometry;
 
   let simTime = 0;
@@ -99,6 +99,11 @@
   const fxStreaks = [];
   const fxFlashes = [];
   let wandTrail = [];
+  let fxHasDrawn = false;
+  let fxFlashSprite = null;
+  let fxWandSprite = null;
+  const fxColorBuckets = new Map();
+  const fxParticleBuckets = new Map();
 
   // 卡片与打字机状态
   let currentCardPage = 0;
@@ -361,6 +366,37 @@
     }
   `;
 
+  function getFxFlashSprite() {
+    if (fxFlashSprite) return fxFlashSprite;
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255, 250, 232, 0.92)");
+    grad.addColorStop(0.35, "rgba(255, 196, 120, 0.45)");
+    grad.addColorStop(1, "rgba(255, 120, 180, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    fxFlashSprite = c;
+    return c;
+  }
+
+  function getFxWandSprite() {
+    if (fxWandSprite) return fxWandSprite;
+    const c = document.createElement("canvas");
+    c.width = 48;
+    c.height = 48;
+    const ctx = c.getContext("2d");
+    const grad = ctx.createRadialGradient(24, 24, 0, 24, 24, 24);
+    grad.addColorStop(0, "rgba(255, 224, 130, 0.92)");
+    grad.addColorStop(1, "rgba(255, 105, 180, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 48, 48);
+    fxWandSprite = c;
+    return c;
+  }
+
   function createGlowTexture() {
     const c = document.createElement("canvas");
     c.width = 64;
@@ -546,7 +582,7 @@
   }
 
   function resizeFxCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = IS_MOBILE ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2);
     fxCanvas.width = Math.floor(window.innerWidth * dpr);
     fxCanvas.height = Math.floor(window.innerHeight * dpr);
     fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -628,6 +664,7 @@
     burstGeometry = new THREE.BufferGeometry();
     burstGeometry.setAttribute("position", new THREE.BufferAttribute(burstPositions, 3));
     burstGeometry.setAttribute("color", new THREE.BufferAttribute(burstColors, 3));
+    burstGeometry.setDrawRange(0, 0);
     const burstMat = new THREE.PointsMaterial({
       size: 0.19,
       map: glowTexture,
@@ -1526,12 +1563,15 @@
   }
 
   function updateThreeBursts(dt) {
-    if (!burstGeometry) return;
+    if (!burstGeometry || burstPool.length === 0) return;
+
     for (let i = burstPool.length - 1; i >= 0; i--) {
       const p = burstPool[i];
       p.life += dt;
       if (p.life >= p.maxLife) {
-        burstPool.splice(i, 1);
+        const lastIdx = burstPool.length - 1;
+        if (i !== lastIdx) burstPool[i] = burstPool[lastIdx];
+        burstPool.pop();
         continue;
       }
       p.vy -= 1.25 * dt;
@@ -1542,26 +1582,24 @@
       p.z += p.vz * dt;
     }
 
-    for (let i = 0; i < MAX_BURST_POINTS; i++) {
+    const activeCount = Math.min(burstPool.length, MAX_BURST_POINTS);
+    for (let i = 0; i < activeCount; i++) {
       const i3 = i * 3;
-      if (i < burstPool.length) {
-        const p = burstPool[i];
-        const fade = 1 - p.life / p.maxLife;
-        burstPositions[i3] = p.x;
-        burstPositions[i3 + 1] = p.y;
-        burstPositions[i3 + 2] = p.z;
-        burstColors[i3] = p.r * fade;
-        burstColors[i3 + 1] = p.g * fade;
-        burstColors[i3 + 2] = p.b * fade;
-      } else {
-        burstPositions[i3] = 0;
-        burstPositions[i3 + 1] = -999;
-        burstPositions[i3 + 2] = 0;
-      }
+      const p = burstPool[i];
+      const fade = 1 - p.life / p.maxLife;
+      burstPositions[i3] = p.x;
+      burstPositions[i3 + 1] = p.y;
+      burstPositions[i3 + 2] = p.z;
+      burstColors[i3] = p.r * fade;
+      burstColors[i3 + 1] = p.g * fade;
+      burstColors[i3 + 2] = p.b * fade;
     }
 
-    burstGeometry.attributes.position.needsUpdate = true;
-    burstGeometry.attributes.color.needsUpdate = true;
+    burstGeometry.setDrawRange(0, activeCount);
+    if (activeCount > 0) {
+      burstGeometry.attributes.position.needsUpdate = true;
+      burstGeometry.attributes.color.needsUpdate = true;
+    }
   }
 
   // --- 2D 特效画布（魔法棒光轨 + 多波次物理拖尾动态烟花秀）---
@@ -1574,13 +1612,21 @@
   ];
 
   function createStreak(x, y, vx, vy, opts) {
+    const cap = opts.maxTrail || 9;
+    const px = new Float32Array(cap);
+    const py = new Float32Array(cap);
+    px[0] = x;
+    py[0] = y;
     return {
       x,
       y,
       vx,
       vy,
-      trail: [{ x, y }],
-      maxTrail: opts.maxTrail || 9,
+      px,
+      py,
+      head: 0,
+      count: 1,
+      cap,
       gravity: opts.gravity ?? 0.08,
       drag: opts.drag ?? 0.96,
       alpha: 1,
@@ -1598,25 +1644,24 @@
       spawnBurst(x, y, 16, colors);
       return;
     }
-    const maxAllowed = 780;
+    const maxAllowed = IS_MOBILE ? 460 : 720;
     if (fxStreaks.length > maxAllowed) {
       fxStreaks.splice(0, fxStreaks.length - maxAllowed);
     }
 
-    // 同步触发 3D Bloom 空间散射火花与夜空爆闪光晕
-    spawnThreeBurst(x, y, 120);
+    // 同步触发轻量 3D Bloom 散射火花与预烘焙夜空爆闪光晕
+    spawnThreeBurst(x, y, IS_MOBILE ? 56 : 92);
     fxFlashes.push({
       x,
       y,
-      r: 14,
-      maxR: shellType === "heart" ? 112 : 92,
+      r: 16,
+      maxR: shellType === "heart" ? 104 : 86,
       alpha: 0.72,
-      color: colors[0] || "#ffd166",
     });
-    spawnBurst(x, y, 22, ["#ffffff", colors[0] || "#ffd166", colors[1] || "#ff69b4"]);
+    spawnBurst(x, y, IS_MOBILE ? 14 : 20, ["#ffffff", colors[0] || "#ffd166", colors[1] || "#ff69b4"]);
 
     if (shellType === "heart") {
-      const count = 64;
+      const count = IS_MOBILE ? 48 : 64;
       for (let i = 0; i < count; i++) {
         const t = (i / count) * Math.PI * 2;
         const hx = 16 * Math.pow(Math.sin(t), 3);
@@ -1627,7 +1672,7 @@
             maxTrail: 8,
             gravity: 0.048,
             drag: 0.955,
-            decay: 0.012 + Math.random() * 0.005,
+            decay: 0.0125 + Math.random() * 0.005,
             width: 3.1,
             color: i % 2 === 0 ? "#ff69b4" : "#ffd166",
             twinkle: true,
@@ -1638,16 +1683,16 @@
     }
 
     if (shellType === "willow") {
-      const count = 66;
+      const count = IS_MOBILE ? 46 : 64;
       for (let i = 0; i < count; i++) {
         const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.08;
         const speed = 5.4 + Math.random() * 2.9;
         fxStreaks.push(
           createStreak(x, y, Math.cos(angle) * speed, Math.sin(angle) * speed - 0.5, {
-            maxTrail: 13,
+            maxTrail: 12,
             gravity: 0.135,
             drag: 0.966,
-            decay: 0.0085 + Math.random() * 0.004,
+            decay: 0.009 + Math.random() * 0.004,
             width: 2.8,
             color: i % 3 === 0 ? "#fff3db" : "#fbbf24",
             twinkle: Math.random() < 0.55,
@@ -1658,7 +1703,7 @@
     }
 
     if (shellType === "double") {
-      const outerCount = 68;
+      const outerCount = IS_MOBILE ? 48 : 66;
       for (let i = 0; i < outerCount; i++) {
         const angle = (i / outerCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.06;
         const speed = 7.4 + Math.random() * 2.1;
@@ -1667,15 +1712,15 @@
             maxTrail: 9,
             gravity: 0.078,
             drag: 0.96,
-            decay: 0.011 + Math.random() * 0.005,
+            decay: 0.0115 + Math.random() * 0.005,
             width: 3.0,
             color: colors[i % 2],
             twinkle: true,
-            crackle: i % 6 === 0,
+            crackle: i % 8 === 0,
           })
         );
       }
-      const innerCount = 34;
+      const innerCount = IS_MOBILE ? 24 : 32;
       for (let i = 0; i < innerCount; i++) {
         const angle = (i / innerCount) * Math.PI * 2;
         const speed = 4.1 + Math.random() * 0.9;
@@ -1684,7 +1729,7 @@
             maxTrail: 7,
             gravity: 0.065,
             drag: 0.955,
-            decay: 0.016 + Math.random() * 0.005,
+            decay: 0.0165 + Math.random() * 0.005,
             width: 2.5,
             color: colors[2] || "#fff3db",
             twinkle: true,
@@ -1696,7 +1741,7 @@
 
     // 菊花 / 闪烁星芒（带内部柔花蕊层）
     const isStrobe = shellType === "strobe";
-    const count = 78;
+    const count = IS_MOBILE ? 54 : 74;
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.07;
       const isInner = i % 3 === 0;
@@ -1706,11 +1751,11 @@
           maxTrail: isInner ? 6 : 10,
           gravity: 0.082,
           drag: 0.962,
-          decay: 0.011 + Math.random() * 0.006,
+          decay: 0.0115 + Math.random() * 0.006,
           width: isInner ? 2.3 : 3.1,
           color: colors[i % colors.length],
           twinkle: isStrobe || Math.random() < 0.75,
-          crackle: isStrobe && i % 4 === 0,
+          crackle: isStrobe && i % 6 === 0,
         })
       );
     }
@@ -1801,24 +1846,53 @@
     }
   }
 
-  function renderFxCanvas() {
-    fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
-    // 魔法光杖拖尾
-    for (let i = 0; i < wandTrail.length; i++) {
-      const pt = wandTrail[i];
-      pt.life -= 0.045;
-      if (pt.life <= 0) continue;
-      const r = 4 + pt.life * 8;
-      const g = fxCtx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, r * 1.8);
-      g.addColorStop(0, `rgba(255, 224, 130, ${pt.life * 0.9})`);
-      g.addColorStop(1, "rgba(255, 105, 180, 0)");
-      fxCtx.fillStyle = g;
-      fxCtx.beginPath();
-      fxCtx.arc(pt.x, pt.y, r * 1.8, 0, Math.PI * 2);
-      fxCtx.fill();
+  function traceRingSegment(ctx, s, startOffset, endOffset) {
+    const startIdx = (s.head - s.count + 1 + startOffset + s.cap) % s.cap;
+    ctx.moveTo(s.px[startIdx], s.py[startIdx]);
+    for (let k = startOffset + 1; k <= endOffset; k++) {
+      const idx = (s.head - s.count + 1 + k + s.cap) % s.cap;
+      ctx.lineTo(s.px[idx], s.py[idx]);
     }
-    wandTrail = wandTrail.filter((p) => p.life > 0);
+  }
+
+  function renderFxCanvas(dt = 0.016) {
+    const hasWork =
+      wandTrail.length > 0 ||
+      fxFlashes.length > 0 ||
+      fxRockets.length > 0 ||
+      fxStreaks.length > 0 ||
+      fxParticles.length > 0 ||
+      handPointer.active ||
+      (isFistCharging && fistChargePower > 0.05);
+
+    if (!hasWork) {
+      if (fxHasDrawn) {
+        fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        fxHasDrawn = false;
+      }
+      return;
+    }
+
+    fxHasDrawn = true;
+    fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    const step = Math.min(2.2, Math.max(0.4, (dt || 0.016) * 60));
+
+    // 魔法光杖拖尾（使用预烘焙精灵贴图，零每帧渐变分配）
+    if (wandTrail.length > 0) {
+      const wandSprite = getFxWandSprite();
+      for (let i = wandTrail.length - 1; i >= 0; i--) {
+        const pt = wandTrail[i];
+        pt.life -= 0.045 * step;
+        if (pt.life <= 0) {
+          wandTrail.splice(i, 1);
+          continue;
+        }
+        const rad = (4 + pt.life * 8) * 1.8;
+        fxCtx.globalAlpha = pt.life * 0.9;
+        fxCtx.drawImage(wandSprite, pt.x - rad, pt.y - rad, rad * 2, rad * 2);
+      }
+      fxCtx.globalAlpha = 1;
+    }
 
     // 食指实时魔法光标环
     if (handPointer.active) {
@@ -1845,50 +1919,46 @@
       fxCtx.restore();
     }
 
-    // 加色混合层：让夜空烟花爆闪、长彗星尾迹与星点光晕自然叠加发光
+    // 加色混合层：按颜色批处理路径，将手机端每帧绘制调用从数千次降至数十次
     fxCtx.save();
     fxCtx.globalCompositeOperation = "lighter";
     fxCtx.lineCap = "round";
     fxCtx.lineJoin = "round";
 
-    // 烟花爆心瞬时夜空照明光晕
-    for (let i = fxFlashes.length - 1; i >= 0; i--) {
-      const fl = fxFlashes[i];
-      fl.r += (fl.maxR - fl.r) * 0.22;
-      fl.alpha -= 0.045;
-      if (fl.alpha <= 0) {
-        fxFlashes.splice(i, 1);
-        continue;
+    // 1. 烟花爆心瞬时夜空照明光晕（预烘焙贴图 drawImage）
+    if (fxFlashes.length > 0) {
+      const flashSprite = getFxFlashSprite();
+      for (let i = fxFlashes.length - 1; i >= 0; i--) {
+        const fl = fxFlashes[i];
+        fl.r += (fl.maxR - fl.r) * Math.min(1, 0.22 * step);
+        fl.alpha -= 0.045 * step;
+        if (fl.alpha <= 0) {
+          fxFlashes.splice(i, 1);
+          continue;
+        }
+        fxCtx.globalAlpha = fl.alpha;
+        fxCtx.drawImage(flashSprite, fl.x - fl.r, fl.y - fl.r, fl.r * 2, fl.r * 2);
       }
-      const grad = fxCtx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.r);
-      grad.addColorStop(0, `rgba(255, 250, 232, ${fl.alpha * 0.85})`);
-      grad.addColorStop(0.35, `rgba(255, 196, 120, ${fl.alpha * 0.42})`);
-      grad.addColorStop(1, "rgba(255, 120, 180, 0)");
-      fxCtx.fillStyle = grad;
-      fxCtx.beginPath();
-      fxCtx.arc(fl.x, fl.y, fl.r, 0, Math.PI * 2);
-      fxCtx.fill();
     }
 
-    // 烟花升空火箭尾迹（流光长拖尾 + 炽白弹头）
+    // 2. 烟花升空火箭尾迹
     for (let i = fxRockets.length - 1; i >= 0; i--) {
       const rk = fxRockets[i];
-      rk.x += rk.vx;
-      rk.y += rk.vy;
-      rk.vy += rk.gravity;
+      rk.x += rk.vx * step;
+      rk.y += rk.vy * step + 0.5 * rk.gravity * step * step;
+      rk.vy += rk.gravity * step;
       rk.trail.push({ x: rk.x, y: rk.y });
       if (rk.trail.length > 9) rk.trail.shift();
 
-      for (let j = 1; j < rk.trail.length; j++) {
-        const tFrac = j / rk.trail.length;
-        const p0 = rk.trail[j - 1];
-        const p1 = rk.trail[j];
-        fxCtx.globalAlpha = tFrac * 0.88;
+      if (rk.trail.length >= 2) {
+        fxCtx.globalAlpha = 0.85;
         fxCtx.strokeStyle = rk.colors[0] || "#ffd166";
-        fxCtx.lineWidth = 1.2 + tFrac * 3.0;
+        fxCtx.lineWidth = 3.2;
         fxCtx.beginPath();
-        fxCtx.moveTo(p0.x, p0.y);
-        fxCtx.lineTo(p1.x, p1.y);
+        fxCtx.moveTo(rk.trail[0].x, rk.trail[0].y);
+        for (let j = 1; j < rk.trail.length; j++) {
+          fxCtx.lineTo(rk.trail[j].x, rk.trail[j].y);
+        }
         fxCtx.stroke();
       }
 
@@ -1898,7 +1968,7 @@
       fxCtx.arc(rk.x, rk.y, 2.6, 0, Math.PI * 2);
       fxCtx.fill();
 
-      if (Math.random() < 0.9) {
+      if (Math.random() < 0.7 && fxParticles.length < 180) {
         fxParticles.push({
           x: rk.x + (Math.random() - 0.5) * 3,
           y: rk.y + 4,
@@ -1917,71 +1987,129 @@
       }
     }
 
-    // 多段彗星长拖尾烟花流（尾端渐细渐淡 + 前端高亮彩色与炽白星点）
-    for (let i = fxStreaks.length - 1; i >= 0; i--) {
-      const s = fxStreaks[i];
-      s.vx *= s.drag;
-      s.vy = s.vy * s.drag + s.gravity;
-      s.x += s.vx;
-      s.y += s.vy;
-      s.trail.push({ x: s.x, y: s.y });
-      if (s.trail.length > s.maxTrail) s.trail.shift();
+    // 3. 按颜色批处理彗星长拖尾（每色仅 2-3 次 stroke 调用，彻底消除 120Hz 高刷手机掉帧）
+    if (fxStreaks.length > 0) {
+      fxColorBuckets.forEach((arr) => {
+        arr.length = 0;
+      });
+      for (let i = fxStreaks.length - 1; i >= 0; i--) {
+        const s = fxStreaks[i];
+        const dragPow = step === 1 ? s.drag : Math.pow(s.drag, step);
+        s.vx *= dragPow;
+        s.vy = s.vy * dragPow + s.gravity * step;
+        s.x += s.vx * step;
+        s.y += s.vy * step;
+        s.head = (s.head + 1) % s.cap;
+        s.px[s.head] = s.x;
+        s.py[s.head] = s.y;
+        if (s.count < s.cap) s.count++;
 
-      s.alpha -= s.decay;
-      if (s.crackle && !s.crackled && s.alpha < 0.36) {
-        s.crackled = true;
-        spawnBurst(s.x, s.y, 5, ["#ffffff", "#fde68a", s.color]);
-      }
-      if (s.alpha <= 0) {
-        fxStreaks.splice(i, 1);
-        continue;
-      }
-
-      const blink = s.twinkle && s.alpha < 0.62 ? 0.45 + 0.55 * Math.sin(s.alpha * 48) : 1;
-      const headAlpha = Math.max(0, s.alpha * blink);
-      const tLen = s.trail.length;
-
-      if (tLen >= 2) {
-        for (let j = 1; j < tLen; j++) {
-          const frac = j / (tLen - 1);
-          const p0 = s.trail[j - 1];
-          const p1 = s.trail[j];
-          fxCtx.globalAlpha = headAlpha * frac * frac * 0.92;
-          fxCtx.strokeStyle = s.color;
-          fxCtx.lineWidth = Math.max(0.65, s.width * frac * (0.4 + s.alpha * 0.65));
-          fxCtx.beginPath();
-          fxCtx.moveTo(p0.x, p0.y);
-          fxCtx.lineTo(p1.x, p1.y);
-          fxCtx.stroke();
+        s.alpha -= s.decay * step;
+        if (s.crackle && !s.crackled && s.alpha < 0.36 && fxParticles.length < 180) {
+          s.crackled = true;
+          spawnBurst(s.x, s.y, 4, ["#ffffff", "#fde68a", s.color]);
         }
+        if (s.alpha <= 0) {
+          const lastIdx = fxStreaks.length - 1;
+          if (i !== lastIdx) fxStreaks[i] = fxStreaks[lastIdx];
+          fxStreaks.pop();
+          continue;
+        }
+        let bucket = fxColorBuckets.get(s.color);
+        if (!bucket) {
+          bucket = [];
+          fxColorBuckets.set(s.color, bucket);
+        }
+        bucket.push(s);
       }
 
-      // 炽白星头亮点
-      fxCtx.globalAlpha = Math.min(1, headAlpha * 1.1);
+      // 分层批量绘制各色拖尾（外尾段柔光 + 前端亮段）
+      fxColorBuckets.forEach((list, color) => {
+        if (list.length === 0) return;
+        fxCtx.strokeStyle = color;
+
+        // 柔光全段尾迹
+        fxCtx.globalAlpha = 0.42;
+        fxCtx.lineWidth = 2.0;
+        fxCtx.beginPath();
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          if (s.count >= 2 && s.alpha > 0.14) {
+            traceRingSegment(fxCtx, s, 0, s.count - 1);
+          }
+        }
+        fxCtx.stroke();
+
+        // 明亮前半段流光
+        fxCtx.globalAlpha = 0.84;
+        fxCtx.lineWidth = 3.0;
+        fxCtx.beginPath();
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          if (s.count >= 3 && s.alpha > 0.32) {
+            const mid = s.count >> 1;
+            traceRingSegment(fxCtx, s, mid, s.count - 1);
+          }
+        }
+        fxCtx.stroke();
+      });
+
+      // 批量绘制所有炽白闪烁星头
       fxCtx.fillStyle = "#fffdf6";
+      fxCtx.globalAlpha = 0.92;
       fxCtx.beginPath();
-      fxCtx.arc(s.x, s.y, Math.max(1.0, s.width * 0.52 * s.alpha), 0, Math.PI * 2);
+      for (let i = 0; i < fxStreaks.length; i++) {
+        const s = fxStreaks[i];
+        if (s.alpha < 0.2) continue;
+        if (s.twinkle && s.alpha < 0.62 && Math.sin(s.alpha * 48) < -0.15) continue;
+        const r = Math.max(1.1, s.width * 0.5 * s.alpha);
+        fxCtx.moveTo(s.x + r, s.y);
+        fxCtx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      }
       fxCtx.fill();
     }
 
-    // 烟花火花粒子
-    for (let i = fxParticles.length - 1; i >= 0; i--) {
-      const p = fxParticles[i];
-      p.x += p.vx;
-      p.y += p.vy;
-      p.vy += 0.06;
-      p.alpha -= p.decay;
-      if (p.alpha <= 0) {
-        fxParticles.splice(i, 1);
-        continue;
+    // 4. 烟花火花粒子（按颜色批处理 fill）
+    if (fxParticles.length > 0) {
+      fxParticleBuckets.forEach((arr) => {
+        arr.length = 0;
+      });
+      for (let i = fxParticles.length - 1; i >= 0; i--) {
+        const p = fxParticles[i];
+        p.x += p.vx * step;
+        p.y += p.vy * step;
+        p.vy += 0.06 * step;
+        p.alpha -= p.decay * step;
+        if (p.alpha <= 0) {
+          const lastIdx = fxParticles.length - 1;
+          if (i !== lastIdx) fxParticles[i] = fxParticles[lastIdx];
+          fxParticles.pop();
+          continue;
+        }
+        let pb = fxParticleBuckets.get(p.color);
+        if (!pb) {
+          pb = [];
+          fxParticleBuckets.set(p.color, pb);
+        }
+        pb.push(p);
       }
-      fxCtx.globalAlpha = p.alpha;
-      fxCtx.fillStyle = p.color;
-      fxCtx.beginPath();
-      fxCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      fxCtx.fill();
+
+      fxParticleBuckets.forEach((list, color) => {
+        if (list.length === 0) return;
+        fxCtx.fillStyle = color;
+        fxCtx.globalAlpha = 0.85;
+        fxCtx.beginPath();
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          const r = Math.max(0.9, p.size * (0.4 + p.alpha * 0.6));
+          fxCtx.moveTo(p.x + r, p.y);
+          fxCtx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        }
+        fxCtx.fill();
+      });
     }
     fxCtx.restore();
+    fxCtx.globalAlpha = 1;
   }
 
   // --- 3D 粒子主更新循环（弹簧物理 + Curl 流场 + 烛火 + 螺旋显现）---
@@ -3087,7 +3215,7 @@
     } else {
       renderer.render(scene, camera);
     }
-    renderFxCanvas();
+    renderFxCanvas(dt);
   }
 
   // --- 启动 ---
