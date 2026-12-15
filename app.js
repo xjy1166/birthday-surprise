@@ -95,6 +95,8 @@
   const fxCanvas = document.getElementById("fx-canvas");
   const fxCtx = fxCanvas.getContext("2d");
   const fxParticles = [];
+  const fxRockets = [];
+  const fxStreaks = [];
   let wandTrail = [];
 
   // 卡片与打字机状态
@@ -206,6 +208,7 @@
     rose: [0.97, 0.56, 0.71],
     blush: [0.99, 0.74, 0.84],
     lavender: [0.73, 0.66, 1.0],
+    cyan: [0.3, 0.85, 1.0],
     amber: [1.0, 0.7, 0.3],
   };
 
@@ -1415,34 +1418,151 @@
     const sizes = new Float32Array(PARTICLE_COUNT);
     const meta = new Array(PARTICLE_COUNT);
 
-    const centers = [
-      [0, 0.65, 0],
-      [-1.05, 1.15, -0.35],
-      [1.02, 0.95, 0.25],
-      [0.12, -0.4, 0.35],
+    // 五朵高清晰度浅景深空中烟花（正对视角、射线臂细锐分明、双层光环+立体爱心+垂柳拖尾）
+    // 严格控制 z ∈ [-0.24, 0.24] 以避开景深虚化，让每一条火线和星芒在手机端都清晰璀璨
+    const bursts = [
+      {
+        cx: 0,
+        cy: 0.44,
+        cz: 0,
+        rays: 24,
+        maxR: 1.04,
+        droop: 0.16,
+        innerCol: [1.0, 0.92, 0.56],
+        outerCol: [1.0, 0.24, 0.54],
+        tipCol: [1.0, 0.98, 0.9],
+        hasHeart: true,
+        hasRing: true,
+        share: 0.4,
+      },
+      {
+        cx: -1.16,
+        cy: 1.06,
+        cz: -0.04,
+        rays: 18,
+        maxR: 0.72,
+        droop: 0.34,
+        innerCol: [0.42, 0.92, 1.0],
+        outerCol: [1.0, 0.8, 0.24],
+        tipCol: [1.0, 0.97, 0.88],
+        hasRing: true,
+        share: 0.2,
+      },
+      {
+        cx: 1.15,
+        cy: 0.98,
+        cz: 0.04,
+        rays: 18,
+        maxR: 0.72,
+        droop: 0.18,
+        innerCol: [1.0, 0.32, 0.64],
+        outerCol: [0.68, 0.42, 1.0],
+        tipCol: [1.0, 0.94, 0.98],
+        hasRing: true,
+        share: 0.2,
+      },
+      {
+        cx: -1.04,
+        cy: -0.58,
+        cz: 0.05,
+        rays: 16,
+        maxR: 0.52,
+        droop: 0.14,
+        innerCol: [1.0, 0.78, 0.2],
+        outerCol: [1.0, 0.26, 0.48],
+        tipCol: [1.0, 0.96, 0.88],
+        share: 0.1,
+      },
+      {
+        cx: 1.04,
+        cy: -0.6,
+        cz: -0.05,
+        rays: 16,
+        maxR: 0.52,
+        droop: 0.14,
+        innerCol: [0.34, 0.9, 1.0],
+        outerCol: [0.74, 0.44, 1.0],
+        tipCol: [0.98, 0.96, 1.0],
+        share: 0.1,
+      },
     ];
 
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const i3 = i * 3;
-      const c = centers[i % centers.length];
-      const u = Math.random();
-      const v = Math.random();
-      const theta = u * 2.0 * Math.PI;
-      const phi = Math.acos(2.0 * v - 1.0);
-      const radius = 0.42 + Math.pow(Math.random(), 0.42) * 2.05;
+    const lerpRgb = (a, b, t) => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
 
-      positions[i3] = c[0] + radius * Math.sin(phi) * Math.cos(theta);
-      positions[i3 + 1] = c[1] + radius * Math.sin(phi) * Math.sin(theta);
-      positions[i3 + 2] = c[2] + radius * Math.cos(phi);
+    let cursor = 0;
+    bursts.forEach((b, bIdx) => {
+      const count =
+        bIdx === bursts.length - 1 ? PARTICLE_COUNT - cursor : Math.floor(PARTICLE_COUNT * b.share);
+      const heartQuota = b.hasHeart ? Math.floor(count * 0.22) : 0;
+      const ringQuota = b.hasRing ? Math.floor(count * 0.14) : 0;
+      const rayQuota = count - heartQuota - ringQuota;
 
-      const pick = Math.random();
-      if (pick < 0.45) writeColor(colors, i, PALETTE.gold);
-      else if (pick < 0.8) writeColor(colors, i, PALETTE.rose);
-      else writeColor(colors, i, PALETTE.pearl);
+      for (let k = 0; k < count; k++) {
+        const idx = cursor + k;
+        const i3 = idx * 3;
+        if (k < rayQuota) {
+          // 锐利分束的浅碗状放射火线 + 末端星花亮点
+          const rayIdx = k % b.rays;
+          const baseAng = (rayIdx / b.rays) * Math.PI * 2 + bIdx * 0.23;
+          const depthLayer = rayIdx % 2 === 0 ? 0.18 : -0.18;
+          const dx = Math.cos(baseAng);
+          const dy = Math.sin(baseAng);
+          const dz = depthLayer * (0.5 + 0.5 * Math.sin(rayIdx * 1.7));
 
-      sizes[i] = 0.65 + Math.random() * 1.1;
-      meta[i] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
-    }
+          const mod = k % 14;
+          const isCore = mod === 0;
+          const isTipHead = mod === 1 || mod === 2;
+          const t = isCore
+            ? Math.random() * 0.08
+            : isTipHead
+            ? 0.92 + Math.random() * 0.08
+            : 0.14 + Math.pow(Math.random(), 0.78) * 0.82;
+          const r = t * b.maxR;
+          const jitter = 0.0028 + t * 0.004;
+
+          positions[i3] = b.cx + dx * r + (Math.random() - 0.5) * jitter;
+          positions[i3 + 1] = b.cy + dy * r - b.droop * t * t + (Math.random() - 0.5) * jitter;
+          positions[i3 + 2] = b.cz + dz * t + (Math.random() - 0.5) * jitter;
+
+          const col =
+            t < 0.45
+              ? lerpRgb(b.innerCol, b.outerCol, t / 0.45)
+              : lerpRgb(b.outerCol, b.tipCol, (t - 0.45) / 0.55);
+          writeColor(colors, idx, col, 0.03);
+          sizes[idx] = isCore ? 1.38 : isTipHead ? 1.48 : 0.42 + t * 0.34;
+        } else if (b.hasHeart && k < rayQuota + heartQuota) {
+          // 中央主烟花双层清晰发光爱心轮廓
+          const localK = k - rayQuota;
+          const ht = (localK / Math.max(1, heartQuota)) * Math.PI * 2;
+          const hx = 16 * Math.pow(Math.sin(ht), 3);
+          const hy =
+            13 * Math.cos(ht) - 5 * Math.cos(2 * ht) - 2 * Math.cos(3 * ht) - Math.cos(4 * ht);
+          const layerScale = localK % 2 === 0 ? 0.044 : 0.068;
+          const scale = layerScale + (Math.random() - 0.5) * 0.0018;
+          positions[i3] = b.cx + hx * scale;
+          positions[i3 + 1] = b.cy + 0.08 + hy * scale;
+          positions[i3 + 2] = b.cz + (localK % 2 === 0 ? 0.08 : -0.06) + (Math.random() - 0.5) * 0.015;
+          writeColor(colors, idx, localK % 2 === 0 ? [1.0, 0.9, 0.42] : [1.0, 0.24, 0.58], 0.03);
+          sizes[idx] = 1.24 + Math.random() * 0.22;
+        } else {
+          // 内外同心细锐光环（牡丹/菊花双环结构）
+          const localK = k - rayQuota - heartQuota;
+          const ang = (localK / Math.max(1, ringQuota)) * Math.PI * 2;
+          const ringR = b.maxR * (localK % 2 === 0 ? 0.44 : 0.66) + (Math.random() - 0.5) * 0.012;
+          positions[i3] = b.cx + Math.cos(ang) * ringR;
+          positions[i3 + 1] = b.cy + Math.sin(ang) * ringR;
+          positions[i3 + 2] = b.cz + (Math.random() - 0.5) * 0.04;
+          writeColor(colors, idx, localK % 2 === 0 ? b.tipCol : b.innerCol, 0.03);
+          sizes[idx] = 1.02;
+        }
+        meta[idx] = { normY: 0, layer: null, candleIndex: -1, shadeFactor: 1 };
+      }
+      cursor += count;
+    });
 
     return { positions, colors, sizes, meta };
   }
@@ -1482,14 +1602,15 @@
     const target = shapeCache[key];
     activeShape = key;
     const isCountdownKey = key === "3" || key === "2" || key === "1" || key === "greet";
-    morphCurl = isCountdownKey ? 0.14 : Math.min(1.2, 0.75 + impulse);
+    const isFireworkKey = key === "firework";
+    morphCurl = isCountdownKey ? 0.14 : isFireworkKey ? 0.22 : Math.min(1.2, 0.75 + impulse);
 
     targetPos.set(target.positions);
     targetCol.set(target.colors);
     targetSizes.set(target.sizes);
     particleMeta = target.meta;
 
-    const kickScale = isCountdownKey ? 0.02 : impulse;
+    const kickScale = isCountdownKey ? 0.02 : isFireworkKey ? 0.08 : impulse;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
       if (isCountdownKey) {
@@ -1503,8 +1624,8 @@
     }
 
     const isTextShape = key === "name" || key === "greet" || key === "3" || key === "2" || key === "1";
-    autoRotateSpeed = isTextShape ? 0.0 : 0.16;
-    if (isTextShape) {
+    autoRotateSpeed = isTextShape ? 0.0 : isFireworkKey ? 0.04 : 0.16;
+    if (isTextShape || isFireworkKey) {
       targetRotY = 0;
       targetRotX = 0;
     } else if (key === "rose") {
@@ -1527,9 +1648,14 @@
     const dir = origin.sub(camera.position).normalize();
     const center = camera.position.clone().add(dir.multiplyScalar(camera.position.z - 0.5));
 
-    const count = 110;
-    const gold = [0.98, 0.85, 0.58];
-    const rose = [0.97, 0.62, 0.75];
+    const count = 200;
+    const palette3d = [
+      [1.0, 0.78, 0.22],
+      [1.0, 0.32, 0.62],
+      [0.34, 0.86, 1.0],
+      [0.74, 0.54, 1.0],
+      [1.0, 0.95, 0.88],
+    ];
 
     for (let i = 0; i < count; i++) {
       if (burstPool.length >= MAX_BURST_POINTS) {
@@ -1537,17 +1663,17 @@
       }
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-      const speed = 0.75 + Math.random() * 2.05;
-      const c = Math.random() < 0.55 ? gold : rose;
+      const speed = 0.9 + Math.random() * 2.4;
+      const c = palette3d[i % palette3d.length];
       burstPool.push({
         x: center.x,
         y: center.y,
         z: center.z,
         vx: Math.sin(phi) * Math.cos(theta) * speed,
-        vy: Math.sin(phi) * Math.sin(theta) * speed + 0.42,
+        vy: Math.sin(phi) * Math.sin(theta) * speed + 0.55,
         vz: Math.cos(phi) * speed,
         life: 0,
-        maxLife: 1.15 + Math.random() * 0.7,
+        maxLife: 1.25 + Math.random() * 0.75,
         r: c[0],
         g: c[1],
         b: c[2],
@@ -1594,7 +1720,129 @@
     burstGeometry.attributes.color.needsUpdate = true;
   }
 
-  // --- 2D 特效画布（魔法棒光轨 + 烟花彩带）---
+  // --- 2D 特效画布（魔法棒光轨 + 多波次升空拖尾烟花秀）---
+  const FIREWORK_THEMES = [
+    ["#ffd166", "#ff69b4", "#fff3db"],
+    ["#38bdf8", "#a855f7", "#fef08a"],
+    ["#fb7185", "#fda4af", "#fde68a"],
+    ["#34d399", "#38bdf8", "#f472b6"],
+  ];
+
+  function explodeFireworkShell(x, y, shellType = "chrysanthemum", colors = FIREWORK_THEMES[0]) {
+    if (REDUCED_MOTION) {
+      spawnBurst(x, y, 16, colors);
+      return;
+    }
+    const maxAllowed = 650;
+    if (fxStreaks.length > maxAllowed) {
+      fxStreaks.splice(0, fxStreaks.length - maxAllowed);
+    }
+
+    // 爆心高光闪烁颗粒
+    spawnBurst(x, y, 18, ["#ffffff", colors[0] || "#ffd166", colors[1] || "#ff69b4"]);
+
+    if (shellType === "heart") {
+      const count = 76;
+      for (let i = 0; i < count; i++) {
+        const t = (i / count) * Math.PI * 2;
+        const hx = 16 * Math.pow(Math.sin(t), 3);
+        const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+        const sp = 0.52;
+        fxStreaks.push({
+          x,
+          y,
+          px: x,
+          py: y,
+          vx: hx * sp + (Math.random() - 0.5) * 0.32,
+          vy: hy * sp + (Math.random() - 0.5) * 0.32,
+          gravity: 0.036,
+          drag: 0.956,
+          alpha: 1,
+          decay: 0.01 + Math.random() * 0.005,
+          width: 3.6,
+          color: i % 2 === 0 ? "#ff69b4" : "#ffd166",
+          twinkle: true,
+        });
+      }
+      return;
+    }
+
+    const count = shellType === "willow" ? 76 : 92;
+    const isDouble = shellType === "double";
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.06;
+      const ringLayer = isDouble && i % 2 === 0 ? 0.56 : 1;
+      const speed = (shellType === "willow" ? 6.4 : 8.2) * ringLayer * (0.82 + Math.random() * 0.28);
+      fxStreaks.push({
+        x,
+        y,
+        px: x,
+        py: y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        gravity: shellType === "willow" ? 0.12 : 0.075,
+        drag: shellType === "willow" ? 0.955 : 0.962,
+        alpha: 1,
+        decay: shellType === "willow" ? 0.009 + Math.random() * 0.005 : 0.011 + Math.random() * 0.006,
+        width: shellType === "willow" ? 3.1 : 3.5,
+        color: colors[i % colors.length],
+        twinkle: Math.random() < 0.78,
+      });
+    }
+  }
+
+  function launchRocket(targetX, targetY, shellType, colors) {
+    if (REDUCED_MOTION) {
+      explodeFireworkShell(targetX, targetY, shellType, colors);
+      return;
+    }
+    const startX = targetX + (Math.random() - 0.5) * 70;
+    const startY = window.innerHeight + 10;
+    const flightFrames = 20 + Math.random() * 8;
+    const gravity = 0.24;
+    const vx = (targetX - startX) / flightFrames;
+    const vy = (targetY - startY - 0.5 * gravity * flightFrames * flightFrames) / flightFrames;
+    fxRockets.push({
+      x: startX,
+      y: startY,
+      px: startX,
+      py: startY,
+      vx,
+      vy,
+      gravity,
+      targetY,
+      shellType,
+      colors,
+    });
+  }
+
+  function launchFireworkShow(waves = 6) {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const schedule = [
+      { delay: 0, x: 0.24, y: 0.26, type: "chrysanthemum", col: FIREWORK_THEMES[0] },
+      { delay: 80, x: 0.76, y: 0.28, type: "double", col: FIREWORK_THEMES[1] },
+      { delay: 220, x: 0.5, y: 0.22, type: "heart", col: FIREWORK_THEMES[2] },
+      { delay: 460, x: 0.3, y: 0.34, type: "willow", col: FIREWORK_THEMES[0] },
+      { delay: 560, x: 0.7, y: 0.32, type: "chrysanthemum", col: FIREWORK_THEMES[3] },
+      { delay: 820, x: 0.42, y: 0.24, type: "double", col: FIREWORK_THEMES[1] },
+      { delay: 980, x: 0.58, y: 0.26, type: "heart", col: FIREWORK_THEMES[2] },
+      { delay: 1180, x: 0.5, y: 0.2, type: "willow", col: FIREWORK_THEMES[0] },
+    ];
+    const limit = REDUCED_MOTION ? Math.min(2, waves) : Math.min(schedule.length, Math.max(waves, schedule.length));
+    for (let k = 0; k < limit; k++) {
+      const item = schedule[k];
+      setTimeout(() => {
+        const tx = w * (item.x + (Math.random() - 0.5) * 0.08);
+        const ty = h * (item.y + (Math.random() - 0.5) * 0.06);
+        launchRocket(tx, ty, item.type, item.col);
+        if (k % 2 === 0 && !REDUCED_MOTION) {
+          spawnThreeBurst(tx, ty);
+        }
+      }, item.delay);
+    }
+  }
+
   function spawnBurst(x, y, count = 28, palette = ["#ff69b4", "#ffd166", "#a855f7", "#ffffff", "#60a5fa"]) {
     const actualCount = REDUCED_MOTION ? Math.min(10, count) : count;
     for (let i = 0; i < actualCount; i++) {
@@ -1674,6 +1922,88 @@
       fxCtx.restore();
     }
 
+    // 烟花升空火箭尾迹（亮金/彩色外晕 + 亮白火芯）
+    for (let i = fxRockets.length - 1; i >= 0; i--) {
+      const rk = fxRockets[i];
+      rk.px = rk.x;
+      rk.py = rk.y;
+      rk.x += rk.vx;
+      rk.y += rk.vy;
+      rk.vy += rk.gravity;
+
+      fxCtx.save();
+      fxCtx.lineCap = "round";
+      fxCtx.strokeStyle = rk.colors[0] || "#ffd166";
+      fxCtx.lineWidth = 4.2;
+      fxCtx.beginPath();
+      fxCtx.moveTo(rk.px, rk.py);
+      fxCtx.lineTo(rk.x, rk.y);
+      fxCtx.stroke();
+      fxCtx.strokeStyle = "#fffdf4";
+      fxCtx.lineWidth = 1.6;
+      fxCtx.beginPath();
+      fxCtx.moveTo(rk.px, rk.py);
+      fxCtx.lineTo(rk.x, rk.y);
+      fxCtx.stroke();
+      fxCtx.restore();
+
+      if (Math.random() < 0.85) {
+        fxParticles.push({
+          x: rk.x + (Math.random() - 0.5) * 4,
+          y: rk.y + 4,
+          vx: (Math.random() - 0.5) * 1.1,
+          vy: 0.7 + Math.random() * 1.2,
+          size: 1.8,
+          alpha: 0.9,
+          decay: 0.055,
+          color: "#fde68a",
+        });
+      }
+
+      if (rk.vy >= -0.8 || rk.y <= rk.targetY) {
+        explodeFireworkShell(rk.x, rk.y, rk.shellType, rk.colors);
+        fxRockets.splice(i, 1);
+      }
+    }
+
+    // 烟花拖尾火花线（彩色外晕 + 亮白星芯 + 闪烁星芒）
+    fxCtx.save();
+    fxCtx.lineCap = "round";
+    for (let i = fxStreaks.length - 1; i >= 0; i--) {
+      const s = fxStreaks[i];
+      s.px = s.x;
+      s.py = s.y;
+      s.vx *= s.drag;
+      s.vy = s.vy * s.drag + s.gravity;
+      s.x += s.vx;
+      s.y += s.vy;
+      s.alpha -= s.decay;
+      if (s.alpha <= 0) {
+        fxStreaks.splice(i, 1);
+        continue;
+      }
+      const blink = s.twinkle && s.alpha < 0.6 ? 0.52 + 0.48 * Math.sin(s.alpha * 44) : 1;
+      const a = Math.max(0, s.alpha * blink);
+      const lw = s.width * Math.max(0.45, s.alpha);
+
+      fxCtx.globalAlpha = a * 0.85;
+      fxCtx.strokeStyle = s.color;
+      fxCtx.lineWidth = lw * 1.55;
+      fxCtx.beginPath();
+      fxCtx.moveTo(s.px, s.py);
+      fxCtx.lineTo(s.x, s.y);
+      fxCtx.stroke();
+
+      fxCtx.globalAlpha = Math.min(1, a * 1.05);
+      fxCtx.strokeStyle = "#fffcf2";
+      fxCtx.lineWidth = Math.max(0.9, lw * 0.48);
+      fxCtx.beginPath();
+      fxCtx.moveTo(s.px, s.py);
+      fxCtx.lineTo(s.x, s.y);
+      fxCtx.stroke();
+    }
+    fxCtx.restore();
+
     // 烟花火花粒子
     for (let i = fxParticles.length - 1; i >= 0; i--) {
       const p = fxParticles[i];
@@ -1709,7 +2039,8 @@
 
     targetCollapse = isFistCharging ? fistChargePower : 0;
     currentCollapse += (targetCollapse - currentCollapse) * Math.min(1, safeDt * 5.0);
-    const curlDecay = currentState === STATE.COUNTDOWN ? 1.55 : 0.85;
+    const isFireworkView = activeShape === "firework";
+    const curlDecay = currentState === STATE.COUNTDOWN ? 1.55 : isFireworkView ? 1.35 : 0.85;
     morphCurl = Math.max(0, morphCurl - safeDt * curlDecay);
 
     uniforms.uCollapse.value = currentCollapse;
@@ -1733,13 +2064,13 @@
       musicBeat = bass / (12 * 255);
     }
 
-    // 弹簧物理参数 & 插值（倒计时阶段加快聚拢锁定，让数字更快完整展现并保持清晰停留）
+    // 弹簧物理参数 & 插值（倒计时与烟花均使用高刚度快速收束，保证数字与烟花射线纤毫毕现）
     const isCountdown = currentState === STATE.COUNTDOWN;
-    const stiffness = isFistCharging ? 16.0 : isCountdown ? (activeShape === "3" ? 48.0 : 34.0) : 13.5;
-    const damping = isCountdown ? 0.74 : 0.84;
-    const colorLerp = Math.min(1, safeDt * (isCountdown ? 11.0 : 4.5));
+    const stiffness = isFistCharging ? 16.0 : isCountdown ? (activeShape === "3" ? 48.0 : 34.0) : isFireworkView ? 26.0 : 13.5;
+    const damping = isCountdown ? 0.74 : isFireworkView ? 0.76 : 0.84;
+    const colorLerp = Math.min(1, safeDt * (isCountdown ? 11.0 : isFireworkView ? 7.5 : 4.5));
     const flameLerp = Math.min(1, safeDt * 4.5);
-    const posStep = safeDt * (isCountdown ? (activeShape === "3" ? 3.1 : 2.65) : 2.15);
+    const posStep = safeDt * (isCountdown ? (activeShape === "3" ? 3.1 : 2.65) : isFireworkView ? 2.65 : 2.15);
 
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
@@ -1811,7 +2142,8 @@
       }
 
       // 烛火状态控制（每支蜡烛独立点亮、吹气飘散）
-      let desiredSize = targetSizes[i] * (1 + musicBeat * 0.22) * revealBoost;
+      const fwPulse = isFireworkView && i % 5 === 0 ? 0.85 + 0.35 * Math.sin(simTime * 5.2 + i * 0.7) : 1;
+      let desiredSize = targetSizes[i] * (1 + musicBeat * 0.22) * revealBoost * fwPulse;
       if (revealHidden) {
         desiredSize = 0;
       } else if (i >= BODY_PARTICLE_COUNT && activeShape === "cake") {
@@ -2228,22 +2560,23 @@
     spawnBurst(window.innerWidth * 0.75, window.innerHeight * 0.32, 26);
     spawnThreeBurst(cx, cy);
 
-    // 3D 粒子向外径向炸开并伴随 Curl 流场旋涡聚合成目标形状
-    morphCurl = 1.2;
+    // 3D 粒子向外径向炸开并伴随 Curl 流场旋涡聚合成目标形状（烟花模式保留锐利放射速度，避免迷雾感）
+    const isFwTarget = shapeKey === "firework";
+    morphCurl = isFwTarget ? 0.24 : 1.2;
     for (let i = 0; i < PARTICLE_COUNT; i++) {
       const i3 = i * 3;
       const x = currentPos[i3];
       const y = currentPos[i3 + 1];
       const z = currentPos[i3 + 2];
       const len = Math.hypot(x, y, z) || 1;
-      const kick = 1.4 + Math.random() * 1.8;
+      const kick = isFwTarget ? 0.65 + Math.random() * 0.9 : 1.4 + Math.random() * 1.8;
       velocities[i3] += (x / len) * kick;
       velocities[i3 + 1] += (y / len) * kick;
       velocities[i3 + 2] += (z / len) * kick;
     }
 
     if (shapeKey) {
-      transitionTo(shapeKey, 0.45);
+      transitionTo(shapeKey, isFwTarget ? 0.14 : 0.45);
     }
   }
 
@@ -2401,12 +2734,13 @@
       }
     }
 
-    // 5. 沙盒阶段：比耶放名字烟花，食指/捏合戳破漂浮彩蛋，掌心左右挥动旋转蛋糕
+    // 5. 沙盒阶段：比耶放满天绚丽烟花秀，食指/捏合戳破漂浮彩蛋，掌心左右挥动旋转蛋糕
     if (currentState === STATE.CELEBRATION) {
       // 刚松开握拳的 500ms 过渡窗口内不误触比耶彩蛋，优先留给“张手绽放”
       if (currentGesture === "VICTORY" && canFireDiscrete && now - lastFistTime > 500) {
-        triggerMagicBurst("greet");
-        showWhisper("✌ 收到比耶！把“" + (CFG.particleGreeting || "生日快乐") + "”送给你！", 3500);
+        triggerMagicBurst("firework", sx, sy);
+        launchFireworkShow(6);
+        showWhisper("✌ 收到比耶！为你点亮满天专属烟花秀 🎆✨", 3800);
         lastGestureTriggerTime = now;
       }
       // 检测食指碰到漂浮胶囊
@@ -2760,7 +3094,10 @@
 
     // 沙盒快捷按钮
     let morphToggle = false;
-    ui.fxFireworkBtn.addEventListener("click", () => triggerMagicBurst("firework"));
+    ui.fxFireworkBtn.addEventListener("click", () => {
+      triggerMagicBurst("firework");
+      launchFireworkShow(6);
+    });
     ui.fxMorphBtn.addEventListener("click", () => {
       morphToggle = !morphToggle;
       triggerMagicBurst(morphToggle ? "name" : "greet");
