@@ -2699,13 +2699,17 @@
   function handleHandResults(results) {
     const outCanvas = document.getElementById("output_canvas");
     const ctx = outCanvas.getContext("2d");
+    const video = document.querySelector(".input_video");
     ctx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+    if (video && video.readyState >= 2 && video.videoWidth > 0) {
+      ctx.drawImage(video, 0, 0, outCanvas.width, outCanvas.height);
+    }
 
     const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
     if (!hasHand) {
-      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
       ui.camStatusText.textContent = "NO HAND";
-      ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
+      ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
       handPointer.active = false;
       isFistCharging = false;
       fistChargePower = 0;
@@ -2849,41 +2853,222 @@
     }
   }
 
-  async function initCameraHands() {
-    if (typeof Hands === "undefined") {
-      throw new Error("MediaPipe Hands 脚本未加载");
-    }
-    const video = document.querySelector(".input_video");
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
-      audio: false,
+  const MEDIAPIPE_CDNS = [
+    "https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915",
+    "https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915",
+    "https://unpkg.com/@mediapipe/hands@0.4.1646424915",
+  ];
+
+  function loadScriptTag(url, timeoutMs = 6000) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = url;
+      s.crossOrigin = "anonymous";
+      const timer = setTimeout(() => {
+        s.remove();
+        reject(new Error(`Timeout: ${url}`));
+      }, timeoutMs);
+      s.onload = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      s.onerror = () => {
+        clearTimeout(timer);
+        s.remove();
+        reject(new Error(`Failed: ${url}`));
+      };
+      document.head.appendChild(s);
     });
+  }
+
+  async function ensureMediaPipeScripts() {
+    if (typeof Hands !== "undefined") return;
+    for (const base of MEDIAPIPE_CDNS) {
+      try {
+        await loadScriptTag(`${base}/hands.js`);
+        if (typeof Hands !== "undefined") return;
+      } catch {
+        // 尝试下一个 CDN 镜像
+      }
+    }
+    throw new Error("MediaPipe Hands 脚本未加载");
+  }
+
+  function pickReachableHandsBase() {
+    return new Promise((resolve) => {
+      let settled = false;
+      let pending = MEDIAPIPE_CDNS.length;
+      const controllers = [];
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          controllers.forEach((c) => c.abort());
+          resolve(MEDIAPIPE_CDNS[0]);
+        }
+      }, 3200);
+
+      MEDIAPIPE_CDNS.forEach((base) => {
+        const ctrl = new AbortController();
+        controllers.push(ctrl);
+        fetch(`${base}/hands.binarypb`, { method: "HEAD", mode: "cors", signal: ctrl.signal })
+          .then((res) => {
+            if (res.ok && !settled) {
+              settled = true;
+              clearTimeout(timer);
+              controllers.forEach((c) => {
+                if (c !== ctrl) c.abort();
+              });
+              resolve(base);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            pending--;
+            if (pending === 0 && !settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(MEDIAPIPE_CDNS[0]);
+            }
+          });
+      });
+    });
+  }
+
+  async function initCameraHands() {
+    await ensureMediaPipeScripts();
+
+    const video = document.querySelector(".input_video");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+    video.muted = true;
+    video.autoplay = true;
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 320 }, height: { ideal: 240 } },
+        audio: false,
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false,
+      });
+    }
     video.srcObject = stream;
     await video.play();
 
-    const hands = new Hands({
-      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`,
+    // 等待移动端摄像头首帧就绪（避免 readyState < 2 或宽高为 0）
+    await new Promise((resolve) => {
+      if (video.readyState >= 2 && video.videoWidth > 0) return resolve();
+      const done = () => {
+        video.removeEventListener("loadeddata", done);
+        clearTimeout(timer);
+        resolve();
+      };
+      video.addEventListener("loadeddata", done);
+      const timer = setTimeout(done, 2500);
     });
-    hands.setOptions({
-      maxNumHands: 1,
-      modelComplexity: IS_MOBILE ? 0 : 1,
-      minDetectionConfidence: 0.55,
-      minTrackingConfidence: 0.5,
-    });
-    hands.onResults(handleHandResults);
 
-    let lastDetectTs = 0;
-    const detectInterval = IS_MOBILE ? 75 : 50; // ~13-20 FPS 节省手机电量与发热
-    async function detectLoop(ts) {
-      if (cameraModeEnabled && video.readyState >= 2 && ts - lastDetectTs >= detectInterval) {
-        lastDetectTs = ts;
+    const outCanvas = document.getElementById("output_canvas");
+    const outCtx = outCanvas.getContext("2d");
+    const feedCanvas = document.createElement("canvas");
+    const syncVideoAspect = () => {
+      const vw = video.videoWidth || 320;
+      const vh = video.videoHeight || 240;
+      const scale = Math.min(1, 256 / Math.max(vw, vh));
+      const w = Math.max(128, Math.round(vw * scale));
+      const h = Math.max(128, Math.round(vh * scale));
+      if (feedCanvas.width !== w || feedCanvas.height !== h) {
+        feedCanvas.width = w;
+        feedCanvas.height = h;
+      }
+      if (outCanvas.width !== w || outCanvas.height !== h) {
+        outCanvas.width = w;
+        outCanvas.height = h;
+      }
+    };
+    syncVideoAspect();
+    const feedCtx = feedCanvas.getContext("2d");
+
+    ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
+    ui.camStatusText.textContent = "LOAD";
+    ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
+    ui.gestureBadge.textContent = "⏳ 加载识别...";
+
+    let hands = null;
+    let handsReady = false;
+    let handsFailed = false;
+    let sendingFrame = false;
+
+    // 异步探测可用 CDN 并初始化 MediaPipe Hands（不阻塞先显示摄像头画面）
+    (async () => {
+      const firstBase = await pickReachableHandsBase();
+      const candidates = [firstBase, ...MEDIAPIPE_CDNS.filter((b) => b !== firstBase)];
+      for (const base of candidates) {
         try {
-          await hands.send({ image: video });
+          const instance = new Hands({
+            locateFile: (file) => `${base}/${file}`,
+          });
+          instance.setOptions({
+            maxNumHands: 1,
+            modelComplexity: IS_MOBILE ? 0 : 1,
+            minDetectionConfidence: 0.52,
+            minTrackingConfidence: 0.5,
+          });
+          instance.onResults(handleHandResults);
+          if (typeof instance.initialize === "function") {
+            await Promise.race([
+              instance.initialize(),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("MediaPipe init timeout")), 12000)),
+            ]);
+          }
+          hands = instance;
+          handsReady = true;
+          ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+          ui.camStatusText.textContent = "NO HAND";
+          ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
+          ui.gestureBadge.textContent = "👋 等待手势";
+          return;
         } catch (err) {
-          console.warn("Hand frame skip:", err);
+          console.warn("MediaPipe init failed on", base, err);
         }
       }
-      requestAnimationFrame(detectLoop);
+      handsFailed = true;
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
+      ui.camStatusText.textContent = "ERR";
+      ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
+      ui.gestureBadge.textContent = "✨ 请使用触屏";
+      showWhisper("⚠️ 手机浏览器手势模型加载失败，可直接使用下方触屏按钮 ✨", 4500);
+    })();
+
+    let lastDetectTs = 0;
+    const detectInterval = IS_MOBILE ? 80 : 50;
+    async function detectLoop(ts) {
+      if (cameraModeEnabled && video.readyState >= 2 && video.videoWidth > 0) {
+        syncVideoAspect();
+        // 模型就绪前或加载失败时，持续把前置摄像头画面绘入小窗预览
+        if (!handsReady) {
+          outCtx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+          outCtx.drawImage(video, 0, 0, outCanvas.width, outCanvas.height);
+        }
+        if (handsReady && hands && !sendingFrame && ts - lastDetectTs >= detectInterval) {
+          lastDetectTs = ts;
+          sendingFrame = true;
+          try {
+            // 将移动端高分/竖屏视频帧统一缩放绘制到轻量 Canvas 再喂给 MediaPipe，避免 <video> 纹理兼容性问题
+            feedCtx.drawImage(video, 0, 0, feedCanvas.width, feedCanvas.height);
+            await hands.send({ image: feedCanvas });
+          } catch (err) {
+            console.warn("Hand frame skip:", err);
+          } finally {
+            sendingFrame = false;
+          }
+        }
+      }
+      if (!handsFailed || video.readyState >= 2) {
+        requestAnimationFrame(detectLoop);
+      }
     }
     requestAnimationFrame(detectLoop);
   }
