@@ -84,6 +84,11 @@
   let lastGestureTriggerTime = 0;
   let handPointer = { active: false, x: 0, y: 0 };
   let autoAwakenTimer = null;
+  let prewarmHandsPromise = null;
+  let prewarmedHands = null;
+  let handsModelState = "idle"; // "idle" | "loading" | "ready" | "failed"
+  let onHandsReadyHook = null;
+  let modelWaitFallbackTimer = null;
 
   // 音频
   let audioCtx = null;
@@ -1475,6 +1480,8 @@
       }
     }
     ui.loadingText.classList.add("hidden");
+    // 粒子预生成结束后立即在后台静默预热 MediaPipe 手势模型，缩短点击开启后的等待时间
+    prewarmMediaPipeHands();
   }
 
   function transitionTo(key, impulse = 0.14) {
@@ -2352,24 +2359,55 @@
       setStatus("触屏魔法模式", "pink");
     }
 
-    let sec = 12;
-    ui.autoCountdownText.classList.remove("hidden");
-    ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
     if (autoAwakenTimer) clearInterval(autoAwakenTimer);
-    autoAwakenTimer = setInterval(() => {
-      sec--;
-      if (sec > 0) {
-        ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
-      } else {
-        clearInterval(autoAwakenTimer);
-        autoAwakenTimer = null;
-        if (currentState === STATE.AWAKEN) startCountdownSequence();
+    if (modelWaitFallbackTimer) {
+      clearTimeout(modelWaitFallbackTimer);
+      modelWaitFallbackTimer = null;
+    }
+    ui.autoCountdownText.classList.remove("hidden");
+
+    const startAwakenFallbackCountdown = () => {
+      if (currentState !== STATE.AWAKEN || autoAwakenTimer) return;
+      if (modelWaitFallbackTimer) {
+        clearTimeout(modelWaitFallbackTimer);
+        modelWaitFallbackTimer = null;
       }
-    }, 1000);
+      let sec = 12;
+      ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
+      autoAwakenTimer = setInterval(() => {
+        sec--;
+        if (sec > 0) {
+          ui.autoCountdownText.textContent = `${sec} 秒后自动开启魔法...`;
+        } else {
+          clearInterval(autoAwakenTimer);
+          autoAwakenTimer = null;
+          if (currentState === STATE.AWAKEN) startCountdownSequence();
+        }
+      }, 1000);
+    };
+
+    if (!cameraModeEnabled || handsModelState === "ready" || handsModelState === "failed") {
+      startAwakenFallbackCountdown();
+    } else {
+      ui.autoCountdownText.textContent = "⏳ 正在准备手势识别模型，就绪后即可张手唤醒...";
+      onHandsReadyHook = () => {
+        onHandsReadyHook = null;
+        startAwakenFallbackCountdown();
+      };
+      modelWaitFallbackTimer = setTimeout(() => {
+        onHandsReadyHook = null;
+        startAwakenFallbackCountdown();
+      }, 15000);
+    }
   }
 
   function startCountdownSequence() {
     if (currentState !== STATE.AWAKEN) return;
+    onHandsReadyHook = null;
+    if (modelWaitFallbackTimer) {
+      clearTimeout(modelWaitFallbackTimer);
+      modelWaitFallbackTimer = null;
+    }
     if (autoAwakenTimer) {
       clearInterval(autoAwakenTimer);
       autoAwakenTimer = null;
@@ -2894,49 +2932,48 @@
     throw new Error("MediaPipe Hands 脚本未加载");
   }
 
-  function pickReachableHandsBase() {
-    return new Promise((resolve) => {
-      let settled = false;
-      let pending = MEDIAPIPE_CDNS.length;
-      const controllers = [];
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          controllers.forEach((c) => c.abort());
-          resolve(MEDIAPIPE_CDNS[0]);
+  function prewarmMediaPipeHands() {
+    if (prewarmHandsPromise) return prewarmHandsPromise;
+    handsModelState = "loading";
+    prewarmHandsPromise = (async () => {
+      try {
+        await ensureMediaPipeScripts();
+        for (const base of MEDIAPIPE_CDNS) {
+          try {
+            const instance = new Hands({
+              locateFile: (file) => `${base}/${file}`,
+            });
+            instance.setOptions({
+              maxNumHands: 1,
+              modelComplexity: IS_MOBILE ? 0 : 1,
+              minDetectionConfidence: 0.52,
+              minTrackingConfidence: 0.5,
+            });
+            if (typeof instance.initialize === "function") {
+              await Promise.race([
+                instance.initialize(),
+                new Promise((_, rej) => setTimeout(() => rej(new Error("MediaPipe init timeout")), 9000)),
+              ]);
+            }
+            prewarmedHands = instance;
+            handsModelState = "ready";
+            if (typeof onHandsReadyHook === "function") onHandsReadyHook();
+            return instance;
+          } catch (err) {
+            console.warn("MediaPipe prewarm failed on", base, err);
+          }
         }
-      }, 3200);
-
-      MEDIAPIPE_CDNS.forEach((base) => {
-        const ctrl = new AbortController();
-        controllers.push(ctrl);
-        fetch(`${base}/hands.binarypb`, { method: "HEAD", mode: "cors", signal: ctrl.signal })
-          .then((res) => {
-            if (res.ok && !settled) {
-              settled = true;
-              clearTimeout(timer);
-              controllers.forEach((c) => {
-                if (c !== ctrl) c.abort();
-              });
-              resolve(base);
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            pending--;
-            if (pending === 0 && !settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve(MEDIAPIPE_CDNS[0]);
-            }
-          });
-      });
-    });
+      } catch (err) {
+        console.warn("MediaPipe script load failed:", err);
+      }
+      handsModelState = "failed";
+      if (typeof onHandsReadyHook === "function") onHandsReadyHook();
+      return null;
+    })();
+    return prewarmHandsPromise;
   }
 
   async function initCameraHands() {
-    await ensureMediaPipeScripts();
-
     const video = document.querySelector(".input_video");
     video.setAttribute("playsinline", "");
     video.setAttribute("webkit-playsinline", "");
@@ -2991,56 +3028,48 @@
     syncVideoAspect();
     const feedCtx = feedCanvas.getContext("2d");
 
-    ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
-    ui.camStatusText.textContent = "LOAD";
-    ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
-    ui.gestureBadge.textContent = "⏳ 加载识别...";
-
-    let hands = null;
-    let handsReady = false;
-    let handsFailed = false;
+    let hands = prewarmedHands;
+    let handsReady = handsModelState === "ready" && !!hands;
+    let handsFailed = handsModelState === "failed";
     let sendingFrame = false;
 
-    // 异步探测可用 CDN 并初始化 MediaPipe Hands（不阻塞先显示摄像头画面）
-    (async () => {
-      const firstBase = await pickReachableHandsBase();
-      const candidates = [firstBase, ...MEDIAPIPE_CDNS.filter((b) => b !== firstBase)];
-      for (const base of candidates) {
-        try {
-          const instance = new Hands({
-            locateFile: (file) => `${base}/${file}`,
-          });
-          instance.setOptions({
-            maxNumHands: 1,
-            modelComplexity: IS_MOBILE ? 0 : 1,
-            minDetectionConfidence: 0.52,
-            minTrackingConfidence: 0.5,
-          });
+    if (handsReady && hands) {
+      hands.onResults(handleHandResults);
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+      ui.camStatusText.textContent = "NO HAND";
+      ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
+      ui.gestureBadge.textContent = "👋 等待手势";
+    } else if (handsFailed) {
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
+      ui.camStatusText.textContent = "ERR";
+      ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
+      ui.gestureBadge.textContent = "✨ 请使用触屏";
+    } else {
+      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
+      ui.camStatusText.textContent = "LOAD";
+      ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
+      ui.gestureBadge.textContent = "⏳ 加载识别...";
+
+      // 复用启动页已开始预热的加载任务
+      prewarmMediaPipeHands().then((instance) => {
+        if (instance) {
           instance.onResults(handleHandResults);
-          if (typeof instance.initialize === "function") {
-            await Promise.race([
-              instance.initialize(),
-              new Promise((_, rej) => setTimeout(() => rej(new Error("MediaPipe init timeout")), 12000)),
-            ]);
-          }
           hands = instance;
           handsReady = true;
           ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
           ui.camStatusText.textContent = "NO HAND";
           ui.camStatusText.className = "text-[9px] text-amber-200 font-mono";
           ui.gestureBadge.textContent = "👋 等待手势";
-          return;
-        } catch (err) {
-          console.warn("MediaPipe init failed on", base, err);
+        } else {
+          handsFailed = true;
+          ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
+          ui.camStatusText.textContent = "ERR";
+          ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
+          ui.gestureBadge.textContent = "✨ 请使用触屏";
+          showWhisper("⚠️ 手机浏览器手势模型加载失败，可直接使用下方触屏按钮 ✨", 4500);
         }
-      }
-      handsFailed = true;
-      ui.camStatusDot.className = "w-1.5 h-1.5 rounded-full bg-red-500";
-      ui.camStatusText.textContent = "ERR";
-      ui.camStatusText.className = "text-[9px] text-red-300 font-mono";
-      ui.gestureBadge.textContent = "✨ 请使用触屏";
-      showWhisper("⚠️ 手机浏览器手势模型加载失败，可直接使用下方触屏按钮 ✨", 4500);
-    })();
+      });
+    }
 
     let lastDetectTs = 0;
     const detectInterval = IS_MOBILE ? 80 : 50;
